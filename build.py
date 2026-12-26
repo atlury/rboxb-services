@@ -12,6 +12,8 @@ SOURCE_SHA="ce63c951e8b4b7283fe6e7e5c725c215fe445d778f52c89b819dc0060bc20841"
 
 # The seed and the development compiler may report the same version.
 COMPILERS={
+    "080d838acdbb85d363180e7bc3a126c56c540d308bcb4cef0b19f0864fb95478":
+        "09a78e3a68ef18ddef78ef0b0d71ab15dc3c1dae920b45c03fd0413ad347466e",
     "ca8e8457beeb3189516e5a8c33eed8cc46b2beaecb7120795fc3794d3bcb182b":
         "3ca290956350c4e3a3328f45033f96d136a75f3510b8c6af28e9c9ec71ae593c",
 }

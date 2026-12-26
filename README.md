@@ -36,21 +36,38 @@ The archive worker also accepts **sealpack** and **openpack** with the private f
 
 ### Rebuild the Linux compiler
 
-Use the x86-64 image pinned in [verify.sh](verify.sh) with a private writable `/tmp`. As an unprivileged user, put the [development source](https://codeload.github.com/anomalyco/blood/tar.gz/e68d4a12fc598949a414bc51624950a70c409520) at `/tmp/source.tgz` and the [bootstrap release](https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz) at `/tmp/seed.tgz`. The seed digest is also in the pinned source's `.github/release/seed.json`.
+The Linux x86-64 compiler is cross-built with the macOS arm64 development compiler. In the sibling [rboxb checkout](https://github.com/atlury/rboxb/tree/23fcd6226b1574d8d82b94c559227b5f65c7232a), run `./verify.sh` to bootstrap and verify the host toolchain. Use an isolated, unprivileged Linux linker container with the image pinned in [linux/verify.py](https://github.com/atlury/rboxb/blob/23fcd6226b1574d8d82b94c559227b5f65c7232a/linux/verify.py). Set `RBOX_GUEST` to its ID. The linker needs writable scratch space in `/tmp`. In a private empty directory on the host, set `CLI` to the absolute rboxb checkout path and run the following.
 
     set -eu
-    cd /tmp
-    echo 'ce63c951e8b4b7283fe6e7e5c725c215fe445d778f52c89b819dc0060bc20841  source.tgz' | sha256sum -c -
-    echo '22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  seed.tgz' | sha256sum -c -
-    mkdir home src seed dev
-    tar -xzf source.tgz --strip-components=1 -C src
-    tar -xzf seed.tgz -C seed
-    export HOME=/tmp/home BLOOD_CACHE_DIR=/tmp/home/.cache/blood SOURCE_DATE_EPOCH=0
+    export CLI RBOX_GUEST BLOOD_JOBS=6 SOURCE_DATE_EPOCH=0
+    revision=e68d4a12fc598949a414bc51624950a70c409520
+    source="$HOME/Library/Caches/rboxb/source-$revision.tgz"
+    echo "ce63c951e8b4b7283fe6e7e5c725c215fe445d778f52c89b819dc0060bc20841  $source" | shasum -a 256 -c -
+    mkdir src
+    tar -xzf "$source" --strip-components=1 -C src
+    sh src/tools/stage-bootstrap-ws.sh "$PWD/ws" "$PWD/src"
+    cat >link.py <<'PY'
+    import functools, os, sys
+    sys.path.insert(0,os.environ["CLI"])
+    from linux import verify
+    verify.guest=functools.partial(verify.guest,limit=480)
+    verify.link(sys.argv[2:])
+    PY
+    python3 -B - <<'PY'
+    import os, subprocess, sys
+    sys.path.insert(0,os.environ["CLI"])
+    from linux import verify
+    verify.toolchain()
+    os.environ["RBOX_LINK"]=os.path.abspath("link.py")
+    subprocess.run(["blood","build","--target",verify.TARGET,"--release","blood.drive.main","-o","compiler-linux"],cwd="ws",check=True)
+    PY
+
+In a fresh x86-64 container with the Clang image pinned in [verify.sh](verify.sh), put the staged workspace at `/tmp/ws`, the source at `/tmp/src` and the executable at `/tmp/dev/blood`. As an unprivileged user, seal the standard store using the new compiler.
+
+    set -eu
+    export HOME=/tmp BLOOD_CACHE_DIR=/tmp/cache SOURCE_DATE_EPOCH=0
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
-    unset BLOOD_STD_STORE BLOOD_STD_SNAPSHOT BLOOD_DB
-    sh src/tools/stage-bootstrap-ws.sh /tmp/ws /tmp/src
     cd /tmp/ws
-    /tmp/seed/blood build --release blood.drive.main -o /tmp/dev/blood
     BLOOD_STD_STORE=0 /tmp/dev/blood build --std-store /tmp/dev/std-store
     cd /tmp/dev
     find std-store -type f -exec sha256sum {} + | LC_ALL=C sort > SHA256SUMS
