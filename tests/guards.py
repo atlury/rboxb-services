@@ -4,6 +4,8 @@ from pathlib import Path
 
 builder=runpy.run_path(str(Path(__file__).resolve().parents[1]/'build.py'))
 CASES={
+    'varint':('n<=available-offset','n<available-offset',4600),
+    'types':('n<=MAX_CID_LEN','n<MAX_CID_LEN',4020),
     'wire':('active!=0 && active<end','active<end',30001),
     'iwarp':('((n+3)/4)*4','((n+2)/4)*4',2),
     'homa':('n<=PAGE-off%PAGE','n<PAGE-off%PAGE',8),
@@ -20,12 +22,12 @@ def replace(path,old,new):
 def check(name):
     with tempfile.TemporaryDirectory() as d:
         p=Path(d)
-        worker='rbd-'+('iwarp' if name=='wire' else name)
-        builder['package'](p,worker)
+        worker='rbd-'+{'wire':'iwarp','varint':'quic','types':'quic'}.get(name,name)
+        compiler=builder['package'](p,worker)
         old,new,witness=CASES[name]
         replace(p/(name+'.blood'),old,new)
         for flags in (['check'],['build','--target','x86_64-unknown-linux-gnu','--release','--opt','z','-o','bad']):
-            proc=sp.run(['blood',*flags],cwd=p,capture_output=True,text=True,timeout=120,
+            proc=sp.run([compiler,*flags],cwd=p,capture_output=True,text=True,timeout=120,
                         env=dict(os.environ,RBOX_APP=worker))
             log=proc.stdout+proc.stderr
             if not proc.returncode or 'invalid_const_expression' not in log or 'VERIFIED' not in log or (p/'bad').exists():
@@ -33,7 +35,7 @@ def check(name):
         # Verify exactly which model case failed in this disposable package.
         replace(p/'wire.blood','Verified(transport_counterexample())',
                 f'Verified(if transport_counterexample()=={witness} {{ 0 }} else {{ 1 }})')
-        sp.run(['blood','check'],cwd=p,check=True,timeout=120)
+        sp.run([compiler,'check'],cwd=p,check=True,timeout=120)
         print(name,'refused at check and build, counterexample',witness)
 
 if __name__=='__main__':

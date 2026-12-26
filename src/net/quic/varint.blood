@@ -2,8 +2,12 @@
 ///
 /// QUIC variable-length integers encode unsigned integers in `0..=(2^62 - 1)` using 1, 2, 4, or
 /// 8 big-endian bytes with the length encoded in the two most-significant bits of the first byte.
-/// This codec is shared directly with HTTP/3 framing (RFC 9114) and QPACK (RFC 9204).
-namespace quic
+namespace rb
+
+fn quic_span(offset:u64,n:u64,available:u64)->bool {
+    offset<=available && n<=available-offset
+}
+fn wire_width(first:u8)->u64 { 1u64 << (first >> 6u8).to_u64() }
 
 /// Result of decoding one QUIC variable-length integer.
 @derive(Copy, Eq, Show)
@@ -66,9 +70,8 @@ pub fn decode_varint(src: [u8], offset: u64) -> VarintDecoded fails { Error } {
         fail Error.BufferTooSmall { needed: 1 }
     }
     let first = src[offset]
-    let prefix = first >> 6u8
-    let len: u64 = 1u64 << prefix.to_u64()
-    if src.len() - offset < len {
+    let len = wire_width(first)
+    if !quic_span(offset,len,src.len()) {
         fail Error.BufferTooSmall { needed: len }
     }
     let v: u64 = (first & 0x3fu8).to_u64()
@@ -76,4 +79,28 @@ pub fn decode_varint(src: [u8], offset: u64) -> VarintDecoded fails { Error } {
         v = (v << 8u64) | src[offset + i].to_u64()
     }
     VarintDecoded { value: v, len }
+}
+
+test "RFC 9000 integer transitions and every truncated width" {
+    let values=[0u64,63,64,16383,16384,1073741823,1073741824,MAX_VARINT]
+    for v in values {
+        let b=std.bytes.Bytes.new()
+        let ok=try {
+            let n=encode_varint(v,mut b)?
+            let r=decode_varint(b.view_of(),0)?
+            n==varint_len(v)? && n==b.len() && n==r.len && v==r.value
+        } catch { _=>false }
+        assert ok
+    }
+    let b=std.bytes.Bytes.new()
+    let rejected=try { let _=encode_varint(MAX_VARINT+1,mut b)?;false } catch { _=>true }
+    assert rejected && b.len()==0
+    let w=[0u8;9]
+    for i:u64 in 0..256 {
+        w[1]=i.to_u8()
+        for j in 0..wire_width(w[1])+1 {
+            let got=try { decode_varint(w[..1+j],1)?.len } catch { _=>0u64 }
+            assert got==(if j==wire_width(w[1]) { j } else { 0u64 })
+        }
+    }
 }

@@ -299,6 +299,16 @@ fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {
     pump(mut c)?
 }
 fn counterexample()->u64 {
+    for i:u64 in 0..256 {
+        if cid_length(i)!=(i<21) { return 4000+i }
+        let width=if i<64 { 1u64 } else if i<128 { 2u64 } else if i<192 { 4u64 } else { 8u64 }
+        if wire_width(i.to_u8())!=width { return 4300+i }
+    }
+    for i:u64 in 0..1000 {
+        let start=i%10;let count=i/10%10;let end=i/100
+        if quic_span(start,count,end)!=(start+count<=end) { return 4600+i }
+    }
+    if quic_span(1,std.u64.MAX,std.u64.MAX) || !quic_span(std.u64.MAX,0,std.u64.MAX) { return 5600 }
     // Odd numbers represent tracked sends. Even slots and other
     // packet spaces must never complete a frame, including empty flights.
     let f=Flight { level:APP }

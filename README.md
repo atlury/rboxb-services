@@ -25,14 +25,38 @@ Signed updates use the existing ML-DSA-65 verifier. Signing and distribution of 
 
 ## Build and check
 
-Use Blood with the matching standard library and Linux linker. Run from the repository root.
+Use the [pinned Blood development source](https://github.com/anomalyco/blood/tree/e68d4a12fc598949a414bc51624950a70c409520) and the matching Linux linker. The builder checks the compiler digest and a complete list of file digests in its adjacent `std-store`. The 0.0.23 release is used only to bootstrap the development compiler. Run from the repository root.
 
     python3 -IB build.py bin
     sh verify.sh
 
-The offline test uses a locally installed Linux builder image and the rbd-linux-blood volume. A second argument to the shell command, e.g. **sh verify.sh /absolute/path/to/tools**, adds archive, loopback and signed transaction checks. The tools directory must contain only disposable copies of the six named applets. No host devices or live user files are needed. For the ARM64 cross-build and local session installation see [the desktop guide](https://github.com/atlury/rboxb-desktop/blob/main/platform/SERVICES.md).
+The offline test uses a locally installed Linux builder image and the read-only `rbd-linux-blood` volume. It expects the development toolchain in `blood-e68d4a12fc598949a414bc51624950a70c409520` on that volume. A second argument to the shell command, e.g. **sh verify.sh /absolute/path/to/tools**, adds archive, loopback and signed transaction checks. The tools directory must contain only disposable copies of the six named applets. No host devices or live user files are needed. For the ARM64 cross-build and local session installation see [the desktop guide](https://github.com/atlury/rboxb-desktop/blob/main/platform/SERVICES.md).
 
 The archive worker also accepts **sealpack** and **openpack** with the private file grant. They use rb-seal's stream format for Outbox.tar → Outbox.rbs and Inbox.rbs → Inbox.tar. Each step creates a new output and preserves its inputs, including plaintext archives. Review the [signed time worker](NETWORK.md#signed-time-reference) separately from local NTP observations.
+
+### Rebuild the Linux compiler
+
+Use the x86-64 image pinned in [verify.sh](verify.sh) with a private writable `/tmp`. As an unprivileged user, put the [development source](https://codeload.github.com/anomalyco/blood/tar.gz/e68d4a12fc598949a414bc51624950a70c409520) at `/tmp/source.tgz` and the [bootstrap release](https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz) at `/tmp/seed.tgz`. The seed digest is also in the pinned source's `.github/release/seed.json`.
+
+    set -eu
+    cd /tmp
+    echo 'ce63c951e8b4b7283fe6e7e5c725c215fe445d778f52c89b819dc0060bc20841  source.tgz' | sha256sum -c -
+    echo '22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  seed.tgz' | sha256sum -c -
+    mkdir home src seed dev
+    tar -xzf source.tgz --strip-components=1 -C src
+    tar -xzf seed.tgz -C seed
+    export HOME=/tmp/home BLOOD_CACHE_DIR=/tmp/home/.cache/blood SOURCE_DATE_EPOCH=0
+    export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
+    unset BLOOD_STD_STORE BLOOD_STD_SNAPSHOT BLOOD_DB
+    sh src/tools/stage-bootstrap-ws.sh /tmp/ws /tmp/src
+    cd /tmp/ws
+    /tmp/seed/blood build --release blood.drive.main -o /tmp/dev/blood
+    BLOOD_STD_STORE=0 /tmp/dev/blood build --std-store /tmp/dev/std-store
+    cd /tmp/dev
+    find std-store -type f -exec sha256sum {} + | LC_ALL=C sort > SHA256SUMS
+    cp /tmp/src/LICENSE /tmp/src/THIRD-PARTY-NOTICES.md /tmp/src/UNICODE-LICENSE.txt .
+
+Install the contents of `/tmp/dev` in a new versioned directory on the volume. The builder checks the binary and the full store against [the pinned digests](build.py). Keep the volume read-only during verification.
 
 ## Physical seats
 

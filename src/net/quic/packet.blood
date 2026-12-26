@@ -1,6 +1,6 @@
 /// Pure Blood RFC 9000 §17 QUIC packet header parser for connection-ID demultiplexing,
 /// Initial size checks, and stateless Version Negotiation routing.
-namespace quic
+namespace rb
 
 /// QUIC packet header form / type (RFC 9000 §17).
 @derive(Copy, Eq, Hash, Show)
@@ -31,7 +31,7 @@ pub struct PacketHeader {
 /// length (`0..=20`) used to slice the destination connection ID. Fails `Error.ProtocolError`
 /// or `Error.BufferTooSmall` on malformed or truncated headers.
 pub fn parse_packet_header(pkt: [u8], local_dcid_len: u64) -> PacketHeader fails { Error } {
-    if local_dcid_len > MAX_CID_LEN {
+    if !cid_length(local_dcid_len) {
         fail Error.InvalidArgument { detail: "local_dcid_len exceeds 20 bytes" }
     }
     if pkt.len() == 0 {
@@ -61,21 +61,21 @@ pub fn parse_packet_header(pkt: [u8], local_dcid_len: u64) -> PacketHeader fails
     }
     let version = std.bytes.load_u32_be(pkt, 1)
     let dcid_len = pkt[5].to_u64()
-    if version != 0u32 && dcid_len > MAX_CID_LEN {
+    if version != 0u32 && !cid_length(dcid_len) {
         fail Error.ProtocolError { detail: "QUIC v1 long-header DCID length exceeds 20 bytes" }
     }
     let pos: u64 = 6
-    if pkt.len() - pos < dcid_len + 1 {
+    if !quic_span(pos,dcid_len + 1,pkt.len()) {
         fail Error.BufferTooSmall { needed: pos + dcid_len + 1 }
     }
     let dcid_slice = pkt[pos..pos + dcid_len]
     pos += dcid_len
     let scid_len = pkt[pos].to_u64()
     pos += 1
-    if version != 0u32 && scid_len > MAX_CID_LEN {
+    if version != 0u32 && !cid_length(scid_len) {
         fail Error.ProtocolError { detail: "QUIC v1 long-header SCID length exceeds 20 bytes" }
     }
-    if pkt.len() - pos < scid_len {
+    if !quic_span(pos,scid_len,pkt.len()) {
         fail Error.BufferTooSmall { needed: pos + scid_len }
     }
     let scid_slice = pkt[pos..pos + scid_len]
@@ -112,7 +112,7 @@ pub fn parse_packet_header(pkt: [u8], local_dcid_len: u64) -> PacketHeader fails
     if kind is .Initial && version == VERSION_1 {
         let tdec = decode_varint(pkt, pos)?
         pos += tdec.len
-        if pkt.len() - pos < tdec.value {
+        if !quic_span(pos,tdec.value,pkt.len()) {
             fail Error.BufferTooSmall { needed: pos + tdec.value }
         }
         token_offset = pos
@@ -120,4 +120,28 @@ pub fn parse_packet_header(pkt: [u8], local_dcid_len: u64) -> PacketHeader fails
     }
 
     PacketHeader { kind, version, fixed_bit, dcid, scid, token_offset, token_len }
+}
+
+test "Initial token and both connection IDs must fit the received datagram" {
+    let p=[0u8;51]
+    p[0]=192;p[4]=1;p[5]=20;p[26]=20;p[47]=3
+    for n:u64 in 0..52 {
+        let ok=try {
+            let h=parse_packet_header(p[..n],8)?
+            assert h.token_len==3 && h.token_offset==48 && h.dcid.len()==20 && h.scid.len()==20
+            true
+        } catch { _=>false }
+        assert ok==(n==51)
+    }
+    for i in [5u64,26] {
+        p[i]=21
+        let rejected=try { let _=parse_packet_header(p,8)?;false } catch { _=>true }
+        assert rejected
+        p[i]=20
+    }
+    p[0]=64
+    for n:u64 in 0..22 {
+        let ok=try { let h=parse_packet_header(p[..1+n],n)?;assert h.dcid.len()==n;true } catch { _=>false }
+        assert ok==(n<=20)
+    }
 }

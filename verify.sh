@@ -8,11 +8,12 @@ case $# in
   1) set -- -v "$(cd "$1" && pwd -P):/tools:ro" ;;
   *) exit 2 ;;
 esac
-docker run --rm --network=none --read-only --cap-drop=ALL --security-opt no-new-privileges \
+docker run --pull=never --rm --network=none --read-only --cap-drop=ALL --security-opt no-new-privileges \
     --pids-limit 96 --memory 1g --user 65534:65534 --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m,mode=1777 \
     -e HOME=/tmp -v rbd-linux-blood:/cache:ro -v "$root:/work:ro" "$@" --entrypoint /bin/sh "$image" -ec '
-    compiler=/cache/blood-0.0.20
-    echo "f54cf4814a6193ece63b8525ee6fb782a3195273b76768053d1bf0027186eed7  $compiler/blood" | sha256sum -c -
+    # build.py verifies the binary and full standard store before invoking Blood.
+    compiler=/cache/blood-e68d4a12fc598949a414bc51624950a70c409520
+    export BLOOD_CACHE_DIR=/tmp/cache
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
     export PATH="$compiler:$PATH" BLOOD_STD_STORE="$compiler/std-store"
     cd /tmp
