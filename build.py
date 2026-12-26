@@ -7,15 +7,15 @@ PCM='"snd_pcm_open","snd_pcm_set_params","snd_pcm_wait","snd_pcm_writei","snd_pc
 
 CLI=Path(__file__).resolve().parents[1]/"rboxb"
 
-BLOOD_REV="8abc57c9e886230a9b51d842e0117a946288b55a"
-SOURCE_SHA="f7f1af91c356b5bbcb1ab5c679307bf83d4ede8bb2def73650f967621f725a96"
+BLOOD_REV="11902ea066cac203fd4bf16db17514f1760ec324"
+SOURCE_SHA="19dfd93cc3844e1ccee316def349aa5cf3523febc07ec10067c34ac0de829ab8"
 
 # The seed and the development compiler may report the same version.
 COMPILERS={
-    "dc3d87d4c299889f9618ca7358df2afedc4e2dfb3fe5d35881ff922387148b8b":
-        "4cbe98cbcf8774e513855b7f5bb0bc193c5888ca51485f5e54039c16ff8231e9",
-    "740c1fcccf076254f9855937ff9e5d4fd08d522d4f4e0f42c31ad60a23c52afa":
-        "a98eca2d267c410a4ed5c37b3f4dc4f6174de70f6d6932fc3c363aab31720555",
+    "82bddabc4ae14bd372d4e0c111a84a18c7e43e1549831fa53937b189abdd6b93":
+        "67e765b40a4aa26ce6af320f4503b788142ac7904446ce9e9d85066378fba88c",
+    "390530da6033ccaad966ceba7b4e91098318f642119475248f27b21fdd25656f":
+        "495a771b8d9c89a2d2a8b8f6693925f47288b922bacf8467a34f55b26a10349c",
 }
 
 @functools.lru_cache(None)
@@ -43,7 +43,7 @@ def identity_sources(p,cli):
     for name in ("signature","mlcommon","kem","identity"):
         path=f"linux/{name}.blood"
         (p/f"{name}.blood").write_bytes(subprocess.check_output(
-            ["git","--no-replace-objects","-C",cli,"show","b2ad6c561f1c06a240896b4111ed1967b31d1ef9:"+path],timeout=20))
+            ["git","--no-replace-objects","-C",cli,"show","b028a6e877b2a45af58221f1423ad59637e34a98:"+path],timeout=20))
 
 def quic_sources(p):
     blob=Path(os.environ["RBD_BLOOD_SOURCE"]).read_bytes()

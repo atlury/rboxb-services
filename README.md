@@ -25,24 +25,24 @@ Signed updates use the existing ML-DSA-65 verifier. Signing and distribution of 
 
 ## Build and check
 
-Use the [pinned Blood development source](https://github.com/anomalyco/blood/tree/8abc57c9e886230a9b51d842e0117a946288b55a) and the matching Linux linker. The builder checks the compiler digest and a complete list of file digests in its adjacent `std-store`. The 0.0.23 release is used only to bootstrap the development compiler. Run from the repository root.
+Use the [pinned Blood development source](https://github.com/anomalyco/blood/tree/11902ea066cac203fd4bf16db17514f1760ec324) and the matching Linux linker. The builder checks the compiler digest and a complete list of file digests in its adjacent `std-store`. The 0.0.23 release is used only to bootstrap the development compiler. Run from the repository root.
 
     python3 -IB build.py bin
     sh verify.sh
 
-The offline test uses a locally installed Linux builder image and the read-only `rbd-linux-blood` volume. It expects the development toolchain in `blood-8abc57c9e886230a9b51d842e0117a946288b55a` on that volume. Run **sh verify.sh /absolute/path/to/tools** to add archive, loopback and signed transaction checks. Use a directory shared with the Docker VM. Its unprivileged test user needs read access to disposable copies of zpk, tar, zip, unzip, rb-seal and ntpdig. The smoke tests also check the actual worker process controls, invalid descriptors, truncation and interrupted IPC. No host devices or live user files are needed. For the ARM64 cross-build and local session installation see [the desktop guide](https://github.com/atlury/rboxb-desktop/blob/main/platform/SERVICES.md).
+The offline test uses a locally installed Linux builder image and the read-only `rbd-linux-blood` volume. It expects the development toolchain in `blood-11902ea066cac203fd4bf16db17514f1760ec324` on that volume. Run **sh verify.sh /absolute/path/to/tools** to add archive, loopback and signed transaction checks. Use a directory shared with the Docker VM. Its unprivileged test user needs read access to disposable copies of zpk, tar, zip, unzip, rb-seal and ntpdig. The smoke tests also check the actual worker process controls, invalid descriptors, truncation and interrupted IPC. No host devices or live user files are needed. For the ARM64 cross-build and local session installation see [the desktop guide](https://github.com/atlury/rboxb-desktop/blob/main/platform/SERVICES.md).
 
 The archive worker also accepts **sealpack** and **openpack** with the private file grant. They use rb-seal's stream format for Outbox.tar → Outbox.rbs and Inbox.rbs → Inbox.tar. Each step creates a new output and preserves its inputs, including plaintext archives. Review the [signed time worker](NETWORK.md#signed-time-reference) separately from local NTP observations.
 
 ### Rebuild the Linux compiler
 
-The Linux x86-64 compiler is cross-built with the macOS arm64 development compiler. In the sibling [rboxb checkout](https://github.com/atlury/rboxb/tree/b2ad6c561f1c06a240896b4111ed1967b31d1ef9), run `./verify.sh` to bootstrap and verify the host toolchain. Use an isolated, unprivileged Linux linker container with the image pinned in [linux/verify.py](https://github.com/atlury/rboxb/blob/b2ad6c561f1c06a240896b4111ed1967b31d1ef9/linux/verify.py). Set `RBOX_GUEST` to its ID. The linker needs writable scratch space in `/tmp`. In a private empty directory on the host, set `CLI` to the absolute rboxb checkout path and run the following.
+The Linux x86-64 compiler is cross-built with the macOS arm64 development compiler. In the sibling [rboxb checkout](https://github.com/atlury/rboxb/tree/b028a6e877b2a45af58221f1423ad59637e34a98), run `./verify.sh` to bootstrap and verify the host toolchain. Use an isolated, unprivileged Linux linker container with the image pinned in [linux/verify.py](https://github.com/atlury/rboxb/blob/b028a6e877b2a45af58221f1423ad59637e34a98/linux/verify.py). Set `RBOX_GUEST` to its ID. The linker needs writable scratch space in `/tmp`. In a private empty directory on the host, set `CLI` to the absolute rboxb checkout path and run the following.
 
     set -eu
     export CLI RBOX_GUEST BLOOD_JOBS=6 SOURCE_DATE_EPOCH=0
-    revision=8abc57c9e886230a9b51d842e0117a946288b55a
+    revision=11902ea066cac203fd4bf16db17514f1760ec324
     source="$HOME/Library/Caches/rboxb/source-$revision.tgz"
-    echo "f7f1af91c356b5bbcb1ab5c679307bf83d4ede8bb2def73650f967621f725a96  $source" | shasum -a 256 -c -
+    echo "19dfd93cc3844e1ccee316def349aa5cf3523febc07ec10067c34ac0de829ab8  $source" | shasum -a 256 -c -
     mkdir src
     tar -xzf "$source" --strip-components=1 -C src
     sh src/tools/stage-bootstrap-ws.sh "$PWD/ws" "$PWD/src"
@@ -68,8 +68,8 @@ In a fresh x86-64 container with the Clang image pinned in [verify.sh](verify.sh
     export HOME=/tmp BLOOD_CACHE_DIR=/tmp/cache SOURCE_DATE_EPOCH=0
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
     cd /tmp
-    echo "f7f1af91c356b5bbcb1ab5c679307bf83d4ede8bb2def73650f967621f725a96  source.tgz" | sha256sum -c -
-    echo "dc3d87d4c299889f9618ca7358df2afedc4e2dfb3fe5d35881ff922387148b8b  dev/blood" | sha256sum -c -
+    echo "19dfd93cc3844e1ccee316def349aa5cf3523febc07ec10067c34ac0de829ab8  source.tgz" | sha256sum -c -
+    echo "82bddabc4ae14bd372d4e0c111a84a18c7e43e1549831fa53937b189abdd6b93  dev/blood" | sha256sum -c -
     mkdir src
     tar -xzf source.tgz --strip-components=1 -C src
     sh src/tools/stage-bootstrap-ws.sh /tmp/ws /tmp/src
@@ -77,7 +77,7 @@ In a fresh x86-64 container with the Clang image pinned in [verify.sh](verify.sh
     BLOOD_STD_STORE=0 /tmp/dev/blood build --std-store /tmp/dev/std-store
     cd /tmp/dev
     find std-store -type f -exec sha256sum {} + | LC_ALL=C sort > SHA256SUMS
-    echo "4cbe98cbcf8774e513855b7f5bb0bc193c5888ca51485f5e54039c16ff8231e9  SHA256SUMS" | sha256sum -c -
+    echo "67e765b40a4aa26ce6af320f4503b788142ac7904446ce9e9d85066378fba88c  SHA256SUMS" | sha256sum -c -
     cp /tmp/src/LICENSE /tmp/src/THIRD-PARTY-NOTICES.md /tmp/src/UNICODE-LICENSE.txt .
 
 Install the contents of `/tmp/dev` in a new versioned directory on the volume. The builder checks the binary and the full store against [the pinned digests](build.py). Keep the volume read-only during verification.
