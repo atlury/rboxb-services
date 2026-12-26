@@ -160,7 +160,7 @@ def datagrams(kind,aux):
     print(kind,'data and control send pressure passed')
 
 with tempfile.TemporaryDirectory() as tmp:
-    shim=Path(tmp)/'fixture.so'
+    shim=Path(tmp)/'libasound.so.2'
     sp.run(['gcc','-shared','-fPIC','-Wall','-Wextra','-Werror','-Wl,-soname,libasound.so.2',
             here/'worker_fixture.c','-o',shim,'-ldl'],check=True)
     startup()
@@ -171,11 +171,11 @@ with tempfile.TemporaryDirectory() as tmp:
             # same test-only shared object without installing an ALSA stack.
             cc=Path(tmp)/'clang'
             cc.write_text("""#!/bin/sh
-case "$1" in @*) set -- "$@" "$AUDIO_FIXTURE";; esac
+case "$1" in @*) set -- "$@" "$AUDIO_FIXTURE/libasound.so.2" "-Wl,-rpath,$AUDIO_FIXTURE";; esac
 exec /usr/bin/clang "$@"
 """)
             cc.chmod(0o700)
-            os.environ.update(BLOOD_CC=str(cc),AUDIO_FIXTURE=str(shim))
+            os.environ.update(BLOOD_CC=str(cc),BLOOD_DIRECT_LD="0",AUDIO_FIXTURE=tmp)
             runpy.run_path(str(here.parent/'build.py'))['linux'](Path(tmp),'rbd-audio')
             audio_exe=Path(tmp)/'rbd-audio'
         audio()
