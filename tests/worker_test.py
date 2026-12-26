@@ -10,7 +10,7 @@ here=Path(__file__).resolve().parent
 net=runpy.run_path(str(here/'net_test.py'))
 
 @contextmanager
-def worker(name,role,socks,fixture):
+def worker(name,role,socks,fixture,cwd=None):
     remap="""import os,sys,fcntl
 fds=[fcntl.fcntl(int(a),fcntl.F_DUPFD_CLOEXEC,20) for a in sys.argv[5:]]
 for a in sys.argv[5:]:os.close(int(a))
@@ -20,7 +20,7 @@ os.execve(sys.argv[1],sys.argv[1:3],dict(FIXTURE=sys.argv[3],LD_PRELOAD=sys.argv
     fds=[s.fileno() for s in socks]
     exe=audio_exe if name=='audio' else root/('rbd-'+name)
     p=sp.Popen([sys.executable,'-ISc',remap,exe,role,fixture,shim,*map(str,fds)],
-               pass_fds=fds,stdin=sp.DEVNULL,stderr=sp.PIPE)
+               pass_fds=fds,cwd=cwd,stdin=sp.DEVNULL,stderr=sp.PIPE)
     for s in socks:s.close()
     try:
         yield p
@@ -52,6 +52,28 @@ def startup():
             assert a.recv(4096).startswith(b'Error')
             a.close()
             finished(p,0,b'IW')
+    a,b=pair()
+    with a,worker('services','devices',[b],'ids') as p:
+        for ident,expected in [(2147483647,b'Refresh'),(2147483648,b'Check')]:
+            a.sendall(f'allow {ident}'.encode())
+            assert a.recv(4096).startswith(b'Error  '+expected)
+        a.close()
+        finished(p,0)
+    a,b=pair()
+    path=os.fdopen(os.open('/bin/true',os.O_PATH),'rb',buffering=0)
+    with a,worker('services','updates',[b,path],'path') as p:
+        a.close()
+        finished(p,1)
+    with tempfile.TemporaryDirectory() as d:
+        src=Path(d)/'Volume.img'
+        src.write_bytes(b'x')
+        src.chmod(0o600)
+        a,b=pair()
+        with a,worker('services','drives',[b],'grow',cwd=d) as p:
+            a.sendall(b'repair')
+            assert a.recv(4096).startswith(b'Error') and list(Path(d).iterdir())==[src]
+            a.close()
+            finished(p,0,b'C')
     for mode in (socket.SOCK_STREAM,socket.SOCK_DGRAM):
         a,b=pair(mode)
         with a,worker('services','drives',[b],'ipc') as p:
@@ -82,7 +104,13 @@ def startup():
         assert len(packet)==9 and packet[0]==65
         a.sendall(packet)
         finished(p,0,b'WI')
-    print('Private channels, process controls, applet descriptors, truncation and interrupted packet IPC passed')
+    a,b=pair()
+    with a,worker('seat','suspend',[b],'late-seat') as p:
+        packet=a.recv(10)
+        assert len(packet)==9 and packet[0]==83
+        a.sendall(packet)
+        finished(p,1,b'L')
+    print('Repair snapshot, USB identifier range, late seat reply, private channels, process controls, applet descriptors, truncation and interrupted packet IPC passed')
 
 def audio():
     a,b=pair()
@@ -96,7 +124,13 @@ def audio():
     with a,worker('audio','local',[b],'nsec') as p:
         a.sendall(bytes([4]))
         finished(p,1)
-    print('PCM reset before data, partial write, XRUN, suspension, restart and invalid timestamps passed')
+    a,b=pair()
+    with a,worker('audio','local',[b],'late-pcm') as p:
+        a.sendall(bytes([4]))
+        assert a.recv(8)==bytes(4)
+        a.sendall(bytes(960))
+        finished(p,1,b'L')
+    print('Late PCM write, PCM reset before data, partial write, XRUN, suspension, restart and invalid timestamps passed')
 
 def clock(keys):
     if any(int(line.split()[1],16) & (1<<25) for line in Path('/proc/self/status').read_text().splitlines()
@@ -121,7 +155,24 @@ def clock(keys):
         assert utc and 0<start<=end
         finished(client,0,b'WS')
         finished(server,0)
-    print('Simulated one clock change, full report socket, interrupted and short writes passed')
+    a,b=pair(socket.SOCK_STREAM)
+    left,right=net['tcp']()
+    ctl,host=pair(socket.SOCK_STREAM)
+    with a,ctl,worker('time','server',[host,right,config(keys['server.seed'])],'server') as server, \
+         worker('time','client',[b,left,config(keys['server.pub']+b'ADVANCE1')],'revoke') as client:
+        finished(client,1,b'X')
+        finished(server,0)
+    print('Controller revocation before simulated clock change, one approved change, full report socket, interrupted and short writes passed')
+
+def negotiation():
+    a,b=pair(socket.SOCK_STREAM)
+    left,right=net['tcp']()
+    right.settimeout(5)
+    with a,right,worker('iwarp','client',[b,left],'late-iwarp') as p:
+        assert right.makefile("rb").read(20)==b'MPA ID Req Frame\x40\1\0\0'
+        right.sendall(b'MPA ID Rep Frame\x40\1\0\0')
+        finished(p,1,b'L')
+    print('Late iWARP negotiation reply refused')
 
 def homa():
     def port(first):
@@ -180,6 +231,7 @@ exec /usr/bin/clang "$@"
             audio_exe=Path(tmp)/'rbd-audio'
         audio()
     if '--network' in sys.argv:
+        negotiation()
         homa()
         keys=net['provision']()
         clock(keys)

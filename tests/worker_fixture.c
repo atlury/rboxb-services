@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -19,8 +20,19 @@ static int test(const char *s) { const char *mode=getenv("FIXTURE");return mode 
 static int packet(void) { return test("ipc") || test("seat") || test("audio"); }
 static void mark(char c) { assert(write(2,&c,1)==1); }
 static int again(int e) { errno=e;return -1; }
-static int polls,reads,writes,changed;
+static int polls,reads,writes,changed,late;
 static int wait_write[6];
+// A one-byte source grows between two observations. The second fstat must
+// be the post-copy check, after the single approved byte has been consumed.
+int fstat(int fd,struct stat *st) {
+    static int snapshots;
+    int rc=real(fstat)(fd,st);
+    if (!rc && test("grow") && fd>=4 && S_ISREG(st->st_mode) && st->st_size==1 && snapshots++) {
+        mark(lseek(fd,0,SEEK_CUR)==1?'C':'B');
+        st->st_size=67108865;
+    }
+    return rc;
+}
 int poll(struct pollfd *f,nfds_t n,int ms) {
     if (packet() && polls++<2) return again(polls==1?EINTR:EAGAIN);
     for (size_t i=0;i<n;i++) if ((f[i].events&POLLOUT) && f[i].fd>=3 && f[i].fd<=5) {
@@ -31,7 +43,12 @@ int poll(struct pollfd *f,nfds_t n,int ms) {
             mark('B');changed++;
         }
     }
-    return real(poll)(f,n,ms);
+    int rc=real(poll)(f,n,ms);
+    if (rc>0 && !late && ((test("late-seat") && n==1 && (f[0].revents&POLLIN)) ||
+                          (test("late-iwarp") && n==3 && (f[1].revents&POLLIN)))) {
+        late=6;mark('L');
+    }
+    return rc;
 }
 ssize_t recv(int fd,void *p,size_t n,int flags) {
     if (packet() && fd==3 && !reads++) {
@@ -39,7 +56,12 @@ ssize_t recv(int fd,void *p,size_t n,int flags) {
         if (test("ipc")) assert(fcntl(3,F_GETFD)==FD_CLOEXEC && fcntl(15,F_GETFD)<0 && errno==EBADF);
         mark('I');return again(EINTR);
     }
-    return real(recv)(fd,p,n,flags);
+    ssize_t rc=real(recv)(fd,p,n,flags);
+    if (test("revoke") && fd==4 && rc>0 && (size_t)rc==n) {
+        // Simulate controller EOF during the final network read.
+        assert(shutdown(3,SHUT_RD)==0);mark('X');
+    }
+    return rc;
 }
 ssize_t send(int fd,const void *p,size_t n,int flags) {
     if (fd==3 && (packet() || test("time"))) {
@@ -71,11 +93,13 @@ ssize_t send(int fd,const void *p,size_t n,int flags) {
 }
 int clock_gettime(clockid_t c,struct timespec *ts) {
     int r=real(clock_gettime)(c,ts);
-    if (test("time") && c==CLOCK_REALTIME) ts->tv_sec-=20;
+    if ((test("time") || test("revoke")) && c==CLOCK_REALTIME) ts->tv_sec-=20;
+    if (c==CLOCK_MONOTONIC) ts->tv_sec+=late;
     if (test("nsec") && c==CLOCK_MONOTONIC) ts->tv_nsec=1000000000;
     return r;
 }
 int clock_settime(clockid_t c,const struct timespec *ts) {
+    if (test("revoke")) { mark('T');return again(ECANCELED); }
     assert(test("time") && !changed && c==CLOCK_REALTIME && ts->tv_sec>0);
     changed=1;return 0;
 }
@@ -91,6 +115,7 @@ int snd_pcm_set_params(void *p,int fmt,int mode,unsigned channels,unsigned rate,
 }
 long snd_pcm_writei(void *p,const void *data,unsigned long frames) {
     assert(p==&pcm && data);
+    if (test("late-pcm")) { late=1;mark('L');return frames; }
     switch (pcm++) {
     case 0: return frames;
     case 1: assert(frames==240);return 10;

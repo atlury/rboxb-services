@@ -40,8 +40,8 @@ fn negotiate(client:bool) needs { Io } fails { std.os.Errno } {
         let tx=client==(step==0)
         let expected=if step==0 { REQ } else { REP }
         while i<20 {
-            check(now()?<end)?
             wait(0,if tx { WRITE } else { READ },0,end)?
+            check(now()?<end)?
             if tx { i+=send(NET,expected[i..])? }
             else {
                 let n=receive(NET,mut buf[i..],false)?

@@ -10,10 +10,11 @@ extern service Clock {
 fn permitted(current:u64,earliest:u64)->bool {
     earliest>current && earliest-current<=60000000000
 }
-fn advance(utc:u64) needs { Io,Clock } fails { std.os.Errno } {
+fn advance(utc:u64,end:u64) needs { Io,Clock } fails { std.os.Errno } {
     // Use the lower bound. Network latency cannot inflate the correction.
     check(permitted(stamp(0)?,utc))?
     let ts=std.os.Timespec { sec:(utc/1000000000).to_i64(),nsec:(utc%1000000000).to_i64() }
+    authorized(end)?
     let _=Clock.set(0,mut ts)?
 }
 const MAX_RTT:u64=2000
@@ -25,12 +26,30 @@ fn stamp(clock:i32)->u64 needs { Io } fails { std.os.Errno } {
     check(ts.sec>=0 && ts.sec<=8589934591 && ts.nsec>=0 && ts.nsec<1000000000)?
     ts.sec.to_u64()*1000000000+ts.nsec.to_u64()
 }
+// The controller stream is output-only. Its EOF or any input revokes the
+// grant, including while a network exchange is in progress.
+fn network_event(event:i16,ms:i32)->i16 needs { Io } fails { std.os.Errno } {
+    let f=Interests { local:watch(LOCAL,READ),net:watch(NET,event),aux:watch(-1,0) }
+    let _=try { Io.poll(mut f,2,ms)? } catch {
+        std.os.Errno { code }=>{ if retry(code) { return -1 };fail std.os.Errno { code } },
+    }
+    check(f.local.ready==0)?
+    f.net.ready
+}
+fn authorized(end:u64) needs { Io } fails { std.os.Errno } {
+    loop {
+        check(now()?<end)?
+        if network_event(0,0)?==0 { check(now()?<end)?;return }
+    }
+}
 fn transfer(fd:i32,mut data:[u8],write:bool,end:u64) needs { Io } fails { std.os.Errno } {
     let at=0u64
     while at<data.len {
-        check(now()?<end)?
+        let t=now()?
+        check(t<end)?
         let event=if write { WRITE } else { READ }
-        if fd==LOCAL { wait(event,0,0,end)? } else { wait(0,event,0,end)? }
+        if fd==LOCAL { wait(event,0,0,end)? }
+        else if network_event(event,poll_ms(t,end))?<=0 { continue }
         check(now()?<end)?
         if write { at+=send(fd,data[at..])? }
         else {
@@ -41,6 +60,9 @@ fn transfer(fd:i32,mut data:[u8],write:bool,end:u64) needs { Io } fails { std.os
     }
 }
 fn fresh(elapsed:u64)->bool { elapsed<=MAX_RTT*1000000 }
+fn timely(start:u64,prior:u64,current:u64)->bool {
+    start<=prior && prior<=current && fresh(current-start)
+}
 // Poll both sockets while idle. Revoking the private report socket stops
 // monitoring immediately. A persistent peer cannot request unbounded signing.
 fn pause(client:bool,delay:u64) needs { Io } fails { std.os.Errno } {
@@ -48,14 +70,8 @@ fn pause(client:bool,delay:u64) needs { Io } fails { std.os.Errno } {
     loop {
         let t=now()?
         if t>=until { check(client)?;return }
-        let f=Interests { local:watch(LOCAL,READ),net:watch(NET,READ),aux:watch(-1,0) }
-        let n=try { Io.poll(mut f,2,poll_ms(t,until))? } catch {
-            std.os.Errno { code }=>{ if retry(code) { continue };fail std.os.Errno { code } },
-        }
-        if n>0 {
-            check(f.local.ready==0 && !client && f.net.ready==READ)?
-            return
-        }
+        let event=network_event(READ,poll_ms(t,until))?
+        if event>0 { check(!client && event==READ && now()?<until)?;return }
     }
 }
 // Uncertainty interval [low,high] in ns. No adjustment inside a 1ms
@@ -89,6 +105,7 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
             let end=now()?+MAX_RTT
             transfer(NET,mut data[..40],false,end)?
             check(std.bytes.eq(data[..8],b"RBTIME01"))?
+            authorized(end)?
             check(now()?>=earliest)?
             put(mut data,40,stamp(0)?,8)
             let sig=sign_checked(pair,data[..48])?
@@ -124,14 +141,15 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
         check(mldsa65_verify(pin,data[..48],sig))?
         let finish=stamp(BOOTTIME)?
         let utc=get(data,40,8)
-        check(finish>=start && fresh(finish-start) && utc>=1577836800000000000 && utc<4102444800000000000)?
+        check(timely(start,start,finish) && utc>=1577836800000000000 && utc<4102444800000000000)?
         check(utc>last)?
         last=utc
-        if apply { advance(utc)? }
+        if apply { advance(utc,end)? }
         if adjust {
             let local=stamp(0)?
-            let elapsed=stamp(BOOTTIME)?-start
-            check(fresh(elapsed))?
+            let current=stamp(BOOTTIME)?
+            check(timely(start,finish,current))?
+            let elapsed=current-start
             let low=utc.to_i64()-local.to_i64()
             let high=low+elapsed.to_i64()
             check(low>= -60000000000 && high<=60000000000)?
@@ -140,6 +158,7 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
             older=prev;prev=change
             if us!=0 {
                 let delta=Adjustment { usec:us };let prior=Adjustment {}
+                authorized(end)?
                 let _=Clock.slew(mut delta,mut prior)?
             }
         }
@@ -178,6 +197,11 @@ fn counterexample()->u64 {
     }
     if permitted(10,10) || permitted(10,9) || !permitted(10,11) || !permitted(10,60000000010) ||
         permitted(10,60000000011) || permitted(std.u64.MAX,0) { return 2003 }
+    for t in [0u64,std.u64.MAX-2000000001] {
+        let end=t+2000000000
+        if !timely(t,end,end) || timely(t,end,end-1) || timely(t,end,end+1) ||
+            timely(end,t,end) || timely(end,end,t) { return 2500 }
+    }
     for n:u64 in 0..2002 {
         if fresh(n*1000000)!=(n<=2000) || fresh(n*1000000+1)!=(n<2000) { return n+1 }
     }

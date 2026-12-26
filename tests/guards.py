@@ -4,6 +4,10 @@ from pathlib import Path
 
 builder=runpy.run_path(str(Path(__file__).resolve().parents[1]/'build.py'))
 CASES={
+    'actions-id':('s.len>10','s.len>9',6001),
+    'actions-mode':('flags&(2097152|3)','flags&3',6002),
+    'actions-image':('n<=67108864','n<67108864',6003),
+    'ipc':('(end-t-1)/1000000','(end-t)/1000000',6103),
     'varint':('n<=available-offset','n<available-offset',4600),
     'types':('n<=MAX_CID_LEN','n<MAX_CID_LEN',4020),
     'wire':('active!=0 && active<end','active<end',30001),
@@ -15,6 +19,7 @@ CASES={
     'iwarp-padding':('if b[i]!=0 { return false }','if b[i]>1 { return false }',8231),
     'homa-boundary':('n>=8 && n<=MAX_RPC','n>=8 && n<MAX_RPC',1100),
     'homa-port':('port<32768','port<=32768',1400),
+    'time-sample':('prior<=current','prior<current',2500),
     'time-deadband':('if low>1000000','if low>=1000000',2320),
     'quic-clamp':('if ms>TIMEOUT { TIMEOUT }','if ms>TIMEOUT { TIMEOUT-20 }',1401),
     'rist-setup':('target==0 && rx==0 && ack==0','target==0 && ack==0',5303),
@@ -30,10 +35,11 @@ def check(name):
     with tempfile.TemporaryDirectory() as d:
         p=Path(d)
         module=name.partition('-')[0]
-        worker='rbd-'+{'wire':'iwarp','varint':'quic','types':'quic'}.get(module,module)
+        worker='rbd-'+{'actions':'services','ipc':'seat','wire':'iwarp','varint':'quic','types':'quic'}.get(module,module)
         compiler=builder['package'](p,worker)
         old,new,witness=CASES[name]
-        replace(p/(module+'.blood'),old,new)
+        src=p/('main.blood' if module=='actions' else module+'.blood')
+        replace(src,old,new)
         for flags in (['check'],['build','--target','x86_64-unknown-linux-gnu','--release','--opt','z','-o','bad']):
             proc=sp.run([compiler,*flags],cwd=p,capture_output=True,text=True,timeout=120,
                         env=dict(os.environ,RBOX_APP=worker))
@@ -41,8 +47,9 @@ def check(name):
             if not proc.returncode or 'invalid_const_expression' not in log or 'VERIFIED' not in log or (p/'bad').exists():
                 raise ValueError((name,flags,log))
         # Verify exactly which model case failed in this disposable package.
-        replace(p/'wire.blood','Verified(transport_counterexample())',
-                f'Verified(if transport_counterexample()=={witness} {{ 0 }} else {{ 1 }})')
+        model={'actions':'action','ipc':'packet'}.get(module,'transport')+'_counterexample()'
+        replace(src if module in ('actions','ipc') else p/'wire.blood',f'Verified({model})',
+                f'Verified(if {model}=={witness} {{ 0 }} else {{ 1 }})')
         sp.run([compiler,'check'],cwd=p,check=True,timeout=120)
         print(name,'refused at check and build, counterexample',witness)
 

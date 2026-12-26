@@ -25,19 +25,37 @@ fn now()->u64 needs { Packet } fails { std.os.Errno } {
     if ts.sec<0 || ts.sec>8589934591 || ts.nsec<0 || ts.nsec>=1000000000 { fail packet_error() }
     ts.sec.to_u64()*1000000000+ts.nsec.to_u64()
 }
-fn ready(event:i16,end:u64) needs { Packet,std.os.Libc } fails { std.os.Errno } {
-    loop {
-        let ms= -1i32
-        if end!=0 {
-            let t=now()?
-            if t>=end { fail packet_error() }
-            ms=((end-t+999999)/1000000).to_i32()
+// The poll timeout rounds up. Waking up does not itself authorize late I/O.
+fn packet_ms(t:u64,end:u64)->i32 {
+    if end==0 { return -1 }
+    if t>=end { return 0 }
+    let ms=1+(end-t-1)/1000000
+    if ms>2147483647 { 2147483647 } else { ms.to_i32() }
+}
+fn packet_counterexample()->u64 {
+    if packet_ms(std.u64.MAX,0)!= -1 || packet_ms(1,std.u64.MAX)!=2147483647 { return 6101 }
+    for i:u64 in 0..6 {
+        let ns=1000000*i
+        for t in [0u64,std.u64.MAX-6000001] {
+            if packet_ms(t,t+ns+1)!=i.to_i32()+1 || packet_ms(t+ns+1,t+ns+1)!=0 ||
+                (i>0 && (packet_ms(t,t+ns)!=i.to_i32() || packet_ms(t+ns+1,t+ns)!=0)) { return 6102+i }
         }
+    }
+    0
+}
+type PacketVerified=u64 where self==0
+const PACKET_VERIFIED:PacketVerified=PacketVerified(packet_counterexample())
+test "absolute packet deadlines" { assert packet_counterexample()==0 }
+fn ready(event:i16,end:u64) needs { Packet,std.os.Libc } fails { std.os.Errno } {
+    let _=PACKET_VERIFIED
+    loop {
+        let ms=if end==0 { -1i32 } else { packet_ms(now()?,end) }
+        if ms==0 { fail packet_error() }
         let f=std.os.poll_batch(3,event)
         let n=try { std.os.Libc.poll(mut f,std.ffi.CNfds.from_u64(1),ms)? } catch {
             std.os.Errno { code }=>{ if code==std.os.EINTR || code==std.os.EAGAIN { continue };fail std.os.Errno { code } },
         }
-        if n!=1 { fail packet_error() }
+        if n!=1 || (end!=0 && packet_ms(now()?,end)==0) { fail packet_error() }
         return
     }
 }

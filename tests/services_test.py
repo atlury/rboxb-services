@@ -153,8 +153,11 @@ def clock(call):
 
 def storage(call):
     assert "UUID" in call("volumes")
-    assert call("format")=="Saved Volume.img"
     vol=Path("Volume.img")
+    with vol.open('xb') as f:f.truncate((64<<20)+1)
+    assert call("repair").startswith("Error") and not Path("Repaired.img").exists()
+    vol.unlink()
+    assert call("format")=="Saved Volume.img"
     old=vol.read_bytes()
     assert len(old)==32<<20 and old[1080:1082]==b"\x53\xef"
     assert call("format").startswith("Error")

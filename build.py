@@ -43,7 +43,7 @@ def identity_sources(p,cli):
     for name in ("signature","mlcommon","kem","identity"):
         path=f"linux/{name}.blood"
         (p/f"{name}.blood").write_bytes(subprocess.check_output(
-            ["git","--no-replace-objects","-C",cli,"show","b028a6e877b2a45af58221f1423ad59637e34a98:"+path],timeout=20))
+            ["git","--no-replace-objects","-C",cli,"show","93cb6aac28a11b6f84bed76c1a9628423f298ac3:"+path],timeout=20))
 
 def quic_sources(p):
     blob=Path(os.environ["RBD_BLOOD_SOURCE"]).read_bytes()

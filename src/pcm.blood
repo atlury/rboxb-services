@@ -44,6 +44,7 @@ fn schedule(out:Sink,pcm:[u8],started:bool) needs { Pcm,Packet } fails { std.os.
         if n<=0 || n.to_u64()>(pcm.len-at)/4 { fail bad() }
         at+=n.to_u64()*4
     }
+    if now()?>=end { fail bad() }
     if started && recoveries>0 { play(out)? }
 }
 fn play(out:Sink) needs { Pcm } fails { std.os.Errno } {

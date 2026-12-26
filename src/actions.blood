@@ -16,7 +16,7 @@ const F_SETFD:i32=2
 fn digit(b:u8) -> bool { b>=48 && b<=57 }
 fn hex(b:u8) -> bool { digit(b) || b>=65 && b<=70 || b>=97 && b<=102 }
 fn decimal(s:[u8],max:u64) -> bool {
-    if s.len==0 || s.len>9 || (s[0]==48 && s.len>1) { return false }
+    if s.len==0 || s.len>10 || (s[0]==48 && s.len>1) { return false }
     let n=0u64
     for c in s { if !digit(c) { return false };n=n*10+(c-48).to_u64() }
     n<=max
@@ -178,10 +178,25 @@ fn packages(op:str,arg:str,mut pending:str) -> str needs { std.sys.Process } {
     report
 }
 fn invalid() -> std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
-fn validate(fd:std.os.Fd,links:u64) needs { Port,std.os.Libc } fails { std.os.Errno } {
+fn image_size(n:i64)->bool { n>=0 && n<=67108864 }
+// O_PATH descriptors have zero access mode bits too, but do not grant read access.
+fn read_only(flags:i32)->bool { flags&(2097152|3)==0 }
+fn action_counterexample()->u64 {
+    if !decimal(b"2147483647",2147483647) || decimal(b"2147483648",2147483647) ||
+        decimal(b"012",255) || decimal(b"256",255) || !decimal(b"255",255) { return 6001 }
+    for mode:i32 in 0..4 {
+        if read_only(mode|524288)!=(mode==0) || read_only(mode|2097152) { return 6002 }
+    }
+    if image_size(-1) || !image_size(0) || !image_size(67108864) || image_size(67108865) { return 6003 }
+    0
+}
+type ActionVerified=u64 where self==0
+const ACTION_VERIFIED:ActionVerified=ActionVerified(action_counterexample())
+fn validate(fd:std.os.Fd,links:u64)->std.sys.CStat needs { Port,std.os.Libc } fails { std.os.Errno } {
     let st=fd.fstat()?
     if std.sys.stat_meta(st).kind!=.File || std.sys.stat_nlink(st)!=links || std.sys.stat_uid(st)!=Port.user() ||
-        std.sys.stat_mode(st).to_u64()&4095!=384 || std.sys.stat_size(st).to_u64()>67108864 { fail invalid() }
+        std.sys.stat_mode(st).to_u64()&4095!=384 || !image_size(std.sys.stat_size(st)) { fail invalid() }
+    st
 }
 fn pass(fd:std.os.Fd) -> str needs { Port } fails { std.os.Errno } {
     let id=fd.borrow().raw_fd()
@@ -194,7 +209,7 @@ fn file_operation(dir:std.os.DirFd,op:str,arg:str,mut live:bool) -> str
     if op=="print" {
         let file=dir.open_at_bytes(b"Print.pdf",flags,0)?
         defer std.os.close(move file)?
-        validate(file,1)?
+        let _=validate(file,1)?
         let ref=pass(file)?
         return execute(invoke("lp","-d $arg -- $ref"),op)
     }
@@ -215,9 +230,9 @@ fn file_operation(dir:std.os.DirFd,op:str,arg:str,mut live:bool) -> str
         if !format {
             let from=dir.open_at_bytes(b"Volume.img",flags,0)?
             defer std.os.close(move from)?
-            validate(from,1)?
+            // Copy only the length from the same snapshot that passed the limit.
+            let before=validate(from,1)?
             let buf=[0u8;16384]
-            let before=from.fstat()?
             let left=std.sys.stat_size(before).to_u64()
             if left==0 { fail invalid() }
             while left>0 {
@@ -240,7 +255,7 @@ fn file_operation(dir:std.os.DirFd,op:str,arg:str,mut live:bool) -> str
         if p.truncated || p.timed_out || !(p.status is std.sys.Exit.Code { code:0 }) &&
             (format || !(p.status is std.sys.Exit.Code { code:1 })) { fail invalid() }
     }
-    validate(fd,0)?
+    let _=validate(fd,0)?
     let _=std.os.Libc.fsync(fd.borrow().raw_fd())?
     let number=fd.borrow().raw_fd()
     std.os.DirFd.link_at_bytes(dir,"/proc/self/fd/$number",dir,output,AT_SYMLINK_FOLLOW)?
@@ -290,7 +305,7 @@ fn applet(fd:i32,optional:bool)->bool needs { Port,std.os.Libc } fails { std.os.
     }
     let owner=std.sys.stat_uid(st)
     if (owner!=0 && owner!=Port.user()) || std.sys.stat_meta(st).kind!=.File || std.sys.stat_nlink(st)!=1 ||
-        std.sys.stat_mode(st)&3090!=0 || std.sys.stat_mode(st)&73==0 || std.os.Libc.fcntl(fd,3,0)?&3!=0 ||
+        std.sys.stat_mode(st)&3090!=0 || std.sys.stat_mode(st)&73==0 || !read_only(std.os.Libc.fcntl(fd,3,0)?) ||
         Port.cloexec(fd,F_SETFD,1)!=0 { fail invalid() }
     true
 }
@@ -320,6 +335,7 @@ fn serve(role:str) needs { Packet,Port,std.os.Libc,std.sys.Process } fails { std
     }
 }
 pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
+    let _=ACTION_VERIFIED
     let args=std.os.args_bytes()
     if args.len()!=1 { return 2 }
     let role=std.text.from_utf8_lossy(args[0].view_of())
@@ -330,6 +346,7 @@ pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
     }
 }
 test "exact role and target" {
+    assert action_counterexample()==0
     assert provider("devices","sample","") is .Some(_)
     assert provider("devices","sample","192.0.2.1") is .None
     assert provider("archives","packtar","..") is .None
