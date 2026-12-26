@@ -5,7 +5,7 @@ struct Channel {
     r:Route,first:Epoch=Epoch {},hs:Epoch=Epoch {},app:Epoch=Epoch {},
     hello:std.bytes.Bytes,auth:std.bytes.Bytes,
     validated:bool=false,credit:u64=0,confirmed:bool=false,deadline:u64,
-    waiting:bool=false,level:u8=0,pn:u64=0,
+    timer:Timer=Timer {},waiting:bool=false,level:u8=0,pn:u64=0,
     pending:[u8;1100]=[0u8;1100],used:u64=0,accepted:u64=0,reply:u64=0,
     offset:u64=0,finished:bool=false,started:bool=false
 }
@@ -118,14 +118,32 @@ fn step(mut c:Channel,local:i16,until:u64) needs { Io } fails { std.os.Errno } {
     let n=receive(NET,mut buf,true)?
     if n>0 { incoming(mut c,mut buf[..n.to_u64()])? }
 }
+// RFC 9002 sections 5 and 6. Our peer ACKs immediately. Retain a 20 ms
+// scheduler floor and the session deadline. Only sample protected ACKs.
+struct Timer { smooth:u64=0,variation:u64=0 }
+fn observed(mut t:Timer,ms:u64) {
+    let x=if ms==0 { 1u64 } else if ms>TIMEOUT { TIMEOUT } else { ms }
+    if t.smooth==0 { t.smooth=x;t.variation=x/2;return }
+    let delta=if x>t.smooth { x-t.smooth } else { t.smooth-x }
+    t.variation=(3*t.variation+delta)/4
+    t.smooth=(7*t.smooth+x)/8
+}
+fn probe(t:Timer)->u64 {
+    if t.smooth==0 { return 999 }
+    let p=t.smooth+4*t.variation+1
+    if p<20 { 20 } else if p>TIMEOUT { TIMEOUT } else { p }
+}
 fn reliable(mut c:Channel,level:u8,frame:[u8]) needs { Io } fails { std.os.Errno } {
-    let delay=200u64
+    let delay=probe(c.timer)
     loop {
         transmit(mut c,level,frame,true)?
-        let end=now()?+delay
+        let start=now()?;let end=start+delay
         while c.waiting && now()?<end { step(mut c,0,if end<c.deadline { end } else { c.deadline })? }
-        if !c.waiting { return }
-        if delay<3200 { delay*=2 }
+        if !c.waiting {
+            if level!=FIRST { observed(mut c.timer,now()?-start) }
+            return
+        }
+        delay=if delay<TIMEOUT/2 { delay*2 } else { TIMEOUT }
     }
 }
 fn send_crypto(mut c:Channel,level:u8,data:[u8]) needs { Io } fails { std.os.Errno } {
@@ -261,6 +279,12 @@ fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {
     pump(mut c)?
 }
 fn counterexample()->u64 {
+    let timer=Timer {}
+    if probe(timer)!=999 { return 1102 }
+    for ms:u64 in 0..256 {
+        observed(mut timer,ms)
+        if timer.smooth==0 || probe(timer)<20 || probe(timer)>TIMEOUT { return 1103+ms }
+    }
     // Four-octet packet number, authentication tag, largest offset,
     // length and frame type all fit the minimum QUIC datagram budget.
     for n:u64 in 0..1101 {

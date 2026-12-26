@@ -85,6 +85,16 @@ def archives(call):
     assert call("activate").startswith("Error")
     assert call("packtar path").startswith("Error")
     Path("Source").mkdir()
+    import tarfile
+    for name,kind in (("../outside",tarfile.REGTYPE),("link",tarfile.SYMTYPE)):
+        item=tarfile.TarInfo(name)
+        item.type=kind
+        if kind==tarfile.SYMTYPE:item.linkname="../outside"
+        with tarfile.open("Inbox.tar","w",format=tarfile.USTAR_FORMAT) as tar:
+            tar.addfile(item)
+        assert call("untar").startswith("Error")
+        assert not Path("FromTar").exists() and not Path("outside").exists()
+        Path("Inbox.tar").unlink()
     payload=bytes(range(256))*40
     Path("Source/test").write_bytes(payload)
     Path("Source/test").chmod(0o640)
@@ -102,6 +112,13 @@ def archives(call):
     assert call("seal").startswith("Error")
     for args in [("keygen","File.key"),("public","File.key","Peer.pub")]:
         sp.run([base/"rboxb/rb-seal",*args],check=True,timeout=10)
+    Path("Inbox.tar").rename("Outbox.tar")
+    assert call("sealpack")=="OK"
+    Path("Outbox.rbs").rename("Inbox.rbs")
+    assert call("openpack")=="OK"
+    assert Path("Inbox.tar").read_bytes()==Path("Outbox.tar").read_bytes()
+    assert call("openpack").startswith("Error")
+    Path("Inbox.rbs").unlink()
     Path("Message").write_bytes(payload)
     assert call("seal")=="OK"
     Path("Outbox.rbs").rename("Inbox.rbs")
@@ -214,7 +231,6 @@ def session(mode):
                 else:
                     assert not controls()[1]["Check"]["enabled"]
                 open_app("Expander",18)
-                click("Archives")
                 if mode=="--headless":
                     for pack,unpack,ext,result,want in [
                             ("Pack tar","Open tar","tar","FromTar/Source/data",b"archive"),

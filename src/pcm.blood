@@ -20,7 +20,7 @@ fn open_audio(mut out:Sink) needs { Pcm } fails { std.os.Errno } {
     if Pcm.open(mut handle,sink_name(out),0,1)<0 { fail bad() }
     out.audio=handle
     let s16le=2i32;let interleaved=3i32
-    if Pcm.setup(out.audio.ptr,s16le,interleaved,2,RATE.to_u32(),0,350000)<0 { fail bad() }
+    if Pcm.setup(out.audio.ptr,s16le,interleaved,2,RATE.to_u32(),0,latency(out))<0 { fail bad() }
 }
 fn schedule(mut out:Sink,pcm:[u8]) needs { Pcm,Device } fails { std.os.Errno } {
     let at=0u64

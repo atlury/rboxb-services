@@ -1,0 +1,93 @@
+namespace rb
+// Authenticated clock sample for a private supervisor, independent of
+// unauthenticated ntpdig. Only a private launcher grant can request a step.
+extern service Clock {
+    fn set(kind:i32,mut ts:std.os.Timespec)->i32 fails { std.os.Errno } = "clock_settime"
+}
+fn permitted(current:u64,earliest:u64)->bool {
+    earliest>current && earliest-current<=60000000000
+}
+fn advance(utc:u64) needs { Io,Clock } fails { std.os.Errno } {
+    // Use the lower bound. Network latency cannot inflate the correction.
+    check(permitted(stamp(0)?,utc))?
+    let ts=std.os.Timespec { sec:(utc/1000000000).to_i64(),nsec:(utc%1000000000).to_i64() }
+    let _=Clock.set(0,mut ts)?
+}
+const MAX_RTT:u64=2000
+const BOOTTIME:i32=7
+fn invalid()->std.os.Errno { bad() }
+fn stamp(clock:i32)->u64 needs { Io } fails { std.os.Errno } {
+    let ts=std.os.Timespec { sec:0,nsec:0 }
+    let _=Io.time(clock,mut ts)?
+    check(ts.sec>=0 && ts.sec<=8589934591 && ts.nsec>=0 && ts.nsec<1000000000)?
+    ts.sec.to_u64()*1000000000+ts.nsec.to_u64()
+}
+fn transfer(mut data:[u8],write:bool,end:u64) needs { Io } fails { std.os.Errno } {
+    let at=0u64
+    while at<data.len {
+        check(now()?<end)?
+        wait(0,if write { WRITE } else { READ },0,end)?
+        if write { at+=send(NET,data[at..])? }
+        else {
+            let n=receive(NET,mut data[at..],false)?
+            check(n!=0)?
+            if n>0 { at+=n.to_u64() }
+        }
+    }
+}
+fn fresh(elapsed:u64)->bool { elapsed<=MAX_RTT*1000000 }
+fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } {
+    socket(NET,1,6)?
+    check(option(AUX,39)?==1 && option(AUX,3)?==5)?
+    let end=now()?+MAX_RTT
+    let data=[0u8;3357]
+    if !client {
+        let pair=DsaKeyPair {};defer std.mem.volatile_zero(mut pair.sk)
+        let seed=[0u8;32];defer std.mem.volatile_zero(mut seed)
+        check(receive(AUX,mut seed,true)?==32 && !std.crypto.ct_eq(seed,[0u8;32]))?
+        mldsa65_keygen(seed,mut pair)
+        transfer(mut data[..40],false,end)?
+        check(std.bytes.eq(data[..8],b"RBTIME01"))?
+        put(mut data,40,stamp(0)?,8)
+        let sig=sign_checked(pair,data[..48])?
+        for i:u64 in 0..3309 { data[48+i]=sig[i] }
+        transfer(mut data,true,end)?
+        return
+    }
+    let config=[0u8;1960]
+    let n=receive(AUX,mut config,true)?
+    let apply=n==1960 && std.bytes.eq(config[1952..],b"ADVANCE1")
+    check(n==1952 || apply)?
+    let pin=[0u8;1952]
+    for i:u64 in 0..1952 { pin[i]=config[i] }
+    let query=[0u8;40]
+    for i:u64 in 0..8 { query[i]=b"RBTIME01"[i] }
+    let _=KeyOS.random(mut query[8..])?
+    let start=stamp(BOOTTIME)?
+    transfer(mut query,true,end)?
+    transfer(mut data,false,end)?
+    check(std.crypto.ct_eq(query,data[..40]))?
+    let sig=[0u8;3309]
+    for i:u64 in 0..3309 { sig[i]=data[48+i] }
+    check(mldsa65_verify(pin,data[..48],sig))?
+    let finish=stamp(BOOTTIME)?
+    let utc=get(data,40,8)
+    check(finish>=start && fresh(finish-start) && utc>=1577836800000000000 && utc<4102444800000000000)?
+    if apply { advance(utc)? }
+    // The authority sampled between these two local boot timestamps.
+    // Provide the full interval so policy never has to assume symmetric delay.
+    let report=[0u8;24]
+    put(mut report,0,utc,8);put(mut report,8,start,8);put(mut report,16,finish,8)
+    check(send(LOCAL,report)?==24)?
+}
+fn counterexample()->u64 {
+    if permitted(10,10) || permitted(10,9) || !permitted(10,11) || !permitted(10,60000000010) ||
+        permitted(10,60000000011) || permitted(std.u64.MAX,0) { return 2003 }
+    for n:u64 in 0..2002 {
+        if fresh(n*1000000)!=(n<=2000) || fresh(n*1000000+1)!=(n<2000) { return n+1 }
+    }
+    0
+}
+test "authenticated time round-trip policy" {
+    assert counterexample()==0 && !fresh(std.u64.MAX)
+}
