@@ -1,0 +1,187 @@
+"""Exercise actual Linux worker processes with isolated, scripted system calls."""
+from contextlib import contextmanager
+import os, runpy, select, socket, struct, subprocess as sp, sys, tempfile
+from pathlib import Path
+
+if not __debug__ or not os.getuid() or os.getuid()!=os.geteuid():
+    raise SystemExit("Run unprivileged with assertions enabled")
+root=Path(sys.argv[1]).resolve()
+here=Path(__file__).resolve().parent
+net=runpy.run_path(str(here/'net_test.py'))
+
+@contextmanager
+def worker(name,role,socks,fixture):
+    remap="""import os,sys,fcntl
+fds=[fcntl.fcntl(int(a),fcntl.F_DUPFD_CLOEXEC,20) for a in sys.argv[5:]]
+for a in sys.argv[5:]:os.close(int(a))
+for n,f in enumerate(fds,3):os.dup2(f,n)
+os.dup2(0,15)
+os.execve(sys.argv[1],sys.argv[1:3],dict(FIXTURE=sys.argv[3],LD_PRELOAD=sys.argv[4],ALSA_CONFIG_PATH="/dev/null"))"""
+    fds=[s.fileno() for s in socks]
+    exe=audio_exe if name=='audio' else root/('rbd-'+name)
+    p=sp.Popen([sys.executable,'-ISc',remap,exe,role,fixture,shim,*map(str,fds)],
+               pass_fds=fds,stdin=sp.DEVNULL,stderr=sp.PIPE)
+    for s in socks:s.close()
+    try:
+        yield p
+    finally:
+        if p.poll() is None:p.kill()
+        p.wait(5)
+        p.stderr.close()
+
+def finished(proc,code,events=b''):
+    rc=proc.wait(6)
+    log=proc.stderr.read()
+    assert (rc,log)==(code,events),(rc,log,code,events)
+
+def pair(kind=socket.SOCK_SEQPACKET):
+    a,b=socket.socketpair(type=kind)
+    a.settimeout(6)
+    return a,b
+
+def config(data):
+    a,b=pair()
+    with a:a.sendall(data)
+    return b
+
+def startup():
+    for role,count in [('drives',0),('devices',0),('updates',1),('archives',3),('archives',4)]:
+        a,b=pair()
+        with a,worker('services',role,[b]+[open('/bin/true','rb') for i in range(count)],'ipc') as p:
+            a.sendall(b'unknown')
+            assert a.recv(4096).startswith(b'Error')
+            a.close()
+            finished(p,0,b'IW')
+    for mode in (socket.SOCK_STREAM,socket.SOCK_DGRAM):
+        a,b=pair(mode)
+        with a,worker('services','drives',[b],'ipc') as p:
+            a.close()
+            finished(p,1)
+    for role,slot in [('devices',4),('updates',4),*[('archives',n) for n in range(4,8)]]:
+        a,b=pair()
+        applets=[open('/bin/true','rb') for i in range(slot-4)]+[open('/dev/null','rb')]
+        with a,worker('services',role,[b,*applets],'ipc') as p:
+            a.close()
+            finished(p,1)
+    with tempfile.TemporaryDirectory() as d:
+        f=Path(d)/'applet'
+        f.write_bytes(b'fixture')
+        for mode in (0o600,0o722):
+            f.chmod(mode)
+            a,b=pair()
+            with a,worker('services','updates',[b,f.open('rb')],'ipc') as p:
+                a.close()
+                finished(p,1)
+    a,b=pair()
+    with a,worker('services','drives',[b],'ipc') as p:
+        a.sendall(b'x'*161)
+        finished(p,1,b'I')
+    a,b=pair()
+    with a,worker('seat','activate',[b],'seat') as p:
+        packet=a.recv(10)
+        assert len(packet)==9 and packet[0]==65
+        a.sendall(packet)
+        finished(p,0,b'WI')
+    print('Private channels, process controls, applet descriptors, truncation and interrupted packet IPC passed')
+
+def audio():
+    a,b=pair()
+    with a,worker('audio','local',[b],'audio') as p:
+        for data in [3,4,3,4,bytes(960),1,bytes(960),2,3,3]:
+            a.sendall(bytes([data]) if isinstance(data,int) else data)
+            assert a.recv(8)==struct.pack('<I',480 if data==2 else 0)
+        a.close()
+        finished(p,0,b'IWA')
+    a,b=pair()
+    with a,worker('audio','local',[b],'nsec') as p:
+        a.sendall(bytes([4]))
+        finished(p,1)
+    print('PCM reset before data, partial write, XRUN, suspension, restart and invalid timestamps passed')
+
+def clock(keys):
+    if any(int(line.split()[1],16) & (1<<25) for line in Path('/proc/self/status').read_text().splitlines()
+           if line.startswith(('CapPrm:','CapEff:'))):
+        raise SystemExit('Refusing CAP_SYS_TIME')
+    a,b=pair(socket.SOCK_STREAM)
+    b.setsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF,4096)
+    b.setblocking(False)
+    count=0
+    try:
+        while True:count+=b.send(bytes(1024))
+    except BlockingIOError:pass
+    assert count
+    left,right=net['tcp']()
+    ctl,host=pair(socket.SOCK_STREAM)
+    with a,ctl,worker('time','server',[host,right,config(keys['server.seed'])],'server') as server, \
+         worker('time','client',[b,left,config(keys['server.pub']+b'ADVANCE1')],'time') as client:
+        assert select.select([client.stderr],[],[],5)[0] and client.stderr.read(1)==b'B'
+        data=b''.join(iter(lambda:a.recv(4096),b''))
+        assert len(data)==count+24 and data[:count]==bytes(count)
+        utc,start,end=struct.unpack('>QQQ',data[count:])
+        assert utc and 0<start<=end
+        finished(client,0,b'WS')
+        finished(server,0)
+    print('Simulated one clock change, full report socket, interrupted and short writes passed')
+
+def homa():
+    def port(first):
+        s=socket.socket(type=socket.SOCK_DGRAM)
+        for p in range(first,first+64):
+            try:s.bind(('127.0.0.1',p))
+            except OSError:continue
+            return s
+        raise AssertionError('no test ports')
+    def peer(p):return config(struct.pack('=H',2)+struct.pack('!H',p)+socket.inet_aton('127.0.0.1')+bytes(8))
+    for invalid in [socket.socket(type=socket.SOCK_DGRAM),port(39000)]:
+        a,b=pair(socket.SOCK_STREAM)
+        with a,worker('homa','client',[b,invalid,peer(21000)],'homa') as p:finished(p,1)
+    left,right=port(21000),port(21000)
+    x,y=left.getsockname(),right.getsockname()
+    left.sendto(b'.',y);right.sendto(b'.',x)
+    a,b=pair(socket.SOCK_STREAM);c,d=pair(socket.SOCK_STREAM)
+    a.sendall(b'left');c.sendall(b'right')
+    for s in (a,c):s.shutdown(socket.SHUT_WR)
+    with a,c,worker('homa','client',[b,left,peer(y[1])],'homa') as p, \
+         worker('homa','server',[d,right,peer(x[1])],'homa') as q:
+        assert a.recv(16,socket.MSG_WAITALL)==b'right' and c.recv(16,socket.MSG_WAITALL)==b'left'
+        for proc in p,q:finished(proc,0,b'HEF')
+    print('Simulated Homa mutual request and reply pressure, page return and bound port checks passed')
+
+def datagrams(kind,aux):
+    left,right=net['udp']()
+    a,b=pair(socket.SOCK_STREAM);c,d=pair(socket.SOCK_STREAM)
+    with a,c,worker(kind,'client',[b,left,aux[0]],kind) as p,worker(kind,'server',[d,right,aux[1]],kind) as q:
+        for s in (a,c):s.sendall(b'one');s.shutdown(socket.SHUT_WR)
+        for s in (a,c):assert s.recv(32,socket.MSG_WAITALL)==b'one'
+        for proc in p,q:
+            rc=proc.wait(6)
+            events=proc.stderr.read()
+            assert rc==0 and sorted(events)==sorted(b'D' if kind=='quic' else b'DR'),(rc,events)
+    print(kind,'data and control send pressure passed')
+
+with tempfile.TemporaryDirectory() as tmp:
+    shim=Path(tmp)/'fixture.so'
+    sp.run(['gcc','-shared','-fPIC','-Wall','-Wextra','-Werror','-Wl,-soname,libasound.so.2',
+            here/'worker_fixture.c','-o',shim,'-ldl'],check=True)
+    startup()
+    if '--audio' in sys.argv:
+        audio_exe=root/'rbd-audio'
+        if not audio_exe.exists():
+            # On the x86 test image, link the temporary worker against the
+            # same test-only shared object without installing an ALSA stack.
+            cc=Path(tmp)/'clang'
+            cc.write_text("""#!/bin/sh
+case "$1" in @*) set -- "$@" "$AUDIO_FIXTURE";; esac
+exec /usr/bin/clang "$@"
+""")
+            cc.chmod(0o700)
+            os.environ.update(BLOOD_CC=str(cc),AUDIO_FIXTURE=str(shim))
+            runpy.run_path(str(here.parent/'build.py'))['linux'](Path(tmp),'rbd-audio')
+            audio_exe=Path(tmp)/'rbd-audio'
+        audio()
+    if '--network' in sys.argv:
+        homa()
+        keys=net['provision']()
+        clock(keys)
+        datagrams('rist',net['udp']())
+        datagrams('quic',net['pins'](keys))

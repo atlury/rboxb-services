@@ -7,7 +7,7 @@ const MTU:u64=1200
 const INTERVAL:u64=80
 const NACK:u64=16
 @derive(Copy)
-struct Slot { data:[u8;1200]=[0u8;1200],len:u64=0,at:u64=16 }
+struct Slot { data:[u8;1200]=[0u8;1200],len:u64=0,at:u64=16,retry:bool=false }
 struct Flow {
     // On receive, terminal is one past the queued FIN. fin becomes true
     // only after all preceding gaps close and the FIN reaches fd 3.
@@ -67,7 +67,15 @@ fn report(mut p:[u8],tx:Flow,rx:Flow)->u64 {
     put(mut p,66,mask,2)
     68
 }
-fn control(mut tx:Flow,mut rx:Flow,p:[u8],repair:bool)->bool needs { Io } fails { std.os.Errno } {
+fn addressed(target:u64,tx:u64,rx:u64,ack:u64,n:u64)->bool {
+    target==tx || (target==0 && rx==0 && ack==0 && n==52)
+}
+fn datagram(fd:i32,data:[u8])->bool needs { Io } fails { std.os.Errno } {
+    let n=send(fd,data)?
+    check(n==0 || n==data.len)?
+    n!=0
+}
+fn control(mut tx:Flow,mut rx:Flow,p:[u8],repair:bool)->bool {
     if (p.len!=52 && p.len!=68) || get(p,0,4)!=0x80c90001 || get(p,8,4)!=0x81ca0004 ||
         get(p,16,2)!=264 || get(p,26,2)!=0 || get(p,28,4)!=0x80cc0005 || get(p,36,4)!=0x52424431 { return false }
     let id=get(p,4,4)
@@ -75,7 +83,7 @@ fn control(mut tx:Flow,mut rx:Flow,p:[u8],repair:bool)->bool needs { Io } fails 
     let sent=get(p,40,4);let ack=get(p,48,4)
     let target=get(p,44,4)
     if !announced(rx.first,rx.terminal,sent) || ack>tx.next ||
-        (target!=tx.id && (target!=0 || ack!=0 || p.len==68)) { return false }
+        !addressed(target,tx.id,rx.id,ack,p.len) { return false }
     if p.len==68 && (get(p,52,4)!=0x81cd0003 || get(p,56,4)!=id || get(p,60,4)!=tx.id) { return false }
     rx.id=id
     if sent>rx.next { rx.next=sent }
@@ -87,7 +95,7 @@ fn control(mut tx:Flow,mut rx:Flow,p:[u8],repair:bool)->bool needs { Io } fails 
         if delta<=16 && bits&(1u64<<delta)!=0 {
             let i=n%WINDOW
             tx.slots[i].data[11]=tx.slots[i].data[11]|1
-            let _=send(NET,tx.slots[i].data[..tx.slots[i].len])?
+            tx.slots[i].retry=true
         }
     }
     true
@@ -101,21 +109,24 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
     let tx=Flow { id };let rx=Flow {}
     let p=[0u8;1200];let rtcp=[0u8;68]
     let inbound=0u64;let outbound=0u64
+    let queued=false;let repair=false;let blocked=false
     let report_at=0u64;let repair_at=0u64
     let idle=now()?+TIMEOUT;let finish=0u64
     loop {
-        let a=if !tx.fin && tx.next-tx.first<WINDOW { READ } else { 0i16 }
+        let a=if !queued && !tx.fin && tx.next-tx.first<WINDOW { READ } else { 0i16 }
         let idx=rx.first%WINDOW
         if !rx.fin && rx.slots[idx].len!=0 { a=a|WRITE }
         let end=earlier(earlier(idle,inbound),outbound)
-        wait(a,READ,READ,earlier(std.num.min(report_at,end),finish))?
+        let until=if blocked { end } else { std.num.min(report_at,end) }
+        wait(a,if queued || repair { READ|WRITE } else { READ },
+            if blocked { READ|WRITE } else { READ },earlier(until,finish))?
         let t=now()?
         if finish!=0 && t>=finish { return }
         check(t<end)?
         let delivered=rx.first;let credited=tx.first
         let ctrl=receive(AUX,mut p,true)?
         if ctrl>0 {
-            let valid=control(mut tx,mut rx,p[..ctrl.to_u64()],t>=repair_at)?
+            let valid=control(mut tx,mut rx,p[..ctrl.to_u64()],t>=repair_at)
             if valid && ctrl==68 && t>=repair_at { repair_at=t+NACK }
         }
         let packet=receive(NET,mut p,true)?
@@ -133,28 +144,38 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
                 if rx.fin || rx.first%16==0 { report_at=t }
             }
         }
+        repair=false
+        for n:u64 in tx.first..tx.next {
+            let i=n%WINDOW
+            if tx.slots[i].retry {
+                if !datagram(NET,tx.slots[i].data[..tx.slots[i].len])? { repair=true;break }
+                tx.slots[i].retry=false
+            }
+        }
+        let i=tx.next%WINDOW
         if a&READ!=0 {
-            let i=tx.next%WINDOW
             let n=receive(LOCAL,mut tx.slots[i].data[16..],false)?
             if n>=0 {
                 check(tx.next<4294967295)?
                 tx.fin=n==0
                 header(mut tx.slots[i].data,id,tx.next,t,tx.fin)
                 tx.slots[i].len=16+n.to_u64()
-                let _=send(NET,tx.slots[i].data[..16+n.to_u64()])?
-                tx.next+=1
-                if tx.fin || tx.next-tx.first==WINDOW { report_at=t }
+                tx.slots[i].retry=false;queued=true
             }
+        }
+        if queued && datagram(NET,tx.slots[i].data[..tx.slots[i].len])? {
+            queued=false;tx.next+=1
+            if tx.fin || tx.next-tx.first==WINDOW { report_at=t }
         }
         if delivered!=rx.first || credited!=tx.first { idle=t+TIMEOUT }
         inbound=pending(inbound,rx.first<rx.next,delivered!=rx.first,t)
-        outbound=pending(outbound,tx.first<tx.next,credited!=tx.first,t)
+        outbound=pending(outbound,queued || tx.first<tx.next,credited!=tx.first,t)
         if t>=report_at {
             let n=report(mut rtcp,tx,rx)
-            let _=send(AUX,rtcp[..n])?
-            report_at=t+INTERVAL
+            blocked= !datagram(AUX,rtcp[..n])?
+            if !blocked { report_at=t+INTERVAL }
         }
-        if tx.fin && tx.first==tx.next && rx.fin && finish==0 { finish=t+4*INTERVAL }
+        if !blocked && !queued && tx.fin && tx.first==tx.next && rx.fin && finish==0 { finish=t+4*INTERVAL }
     }
 }
 fn run(client:bool) needs { KeyOS,Io,std.os.Libc } fails { std.os.Errno } {
@@ -206,6 +227,8 @@ fn counterexample()->u64 {
     if admissible(4294967294,4294967294,0,4294967295,true) || admissible(1,1,0,0,false) { return 5301 }
     if pending(7,true,false,5)!=7 || pending(7,true,true,5)!=15005 ||
         pending(0,true,false,5)!=15005 || pending(7,false,true,5)!=0 { return 5302 }
+    if !addressed(0,2,0,0,52) || addressed(0,2,4,0,52) || addressed(0,2,0,1,52) ||
+        addressed(0,2,0,0,68) || !addressed(2,2,4,0,68) { return 5303 }
     for base:u64 in 65504..65537 {
         for i:u64 in 0..WINDOW {
             if (65536+seq(2,base+i)-seq(2,base))&65535!=i || (base+i)%WINDOW!=(base%WINDOW+i)%WINDOW { return base }

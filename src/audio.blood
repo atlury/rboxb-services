@@ -8,32 +8,19 @@ const CLOCK:u8=2
 const RESET:u8=3
 extern service Device {
     fn control(op:i32,...a:u64,b:u64,c:u64,d:u64)->i32 fails { std.os.Errno } = "prctl"
-    fn time(clock:i32,mut ts:std.os.Timespec)->i32 = "clock_gettime"
     fn uid()->u32 = "geteuid"
-    fn receive(fd:i32,mut data:[u8],flags:i32)->i64 fails { std.os.Errno } = "recv"
-    fn reply(fd:i32,data:[u8],flags:i32)->i64 fails { std.os.Errno } = "send"
 }
 struct Sink { audio:Handle=Handle {},silent:bool,local:bool,route:u8=4 }
 fn sink_name(out:Sink)->[u8] {
     if out.silent { b"null\0" } else if out.route==5 { b"hw:CARD=Headphones,DEV=0\0" } else if out.route==6 { b"default\0" } else { b"hdmi:CARD=vc4hdmi,DEV=0\0" }
 }
 fn latency(out:Sink)->u32 { if out.local { 60000 } else { 350000 } }
-fn now()->u64 needs { Device } {
-    let ts=std.os.Timespec { sec:0,nsec:0 }
-    if Device.time(std.os.CLOCK_MONOTONIC,mut ts)!=0 || ts.sec<0 || ts.sec>8589934591 { return 0 }
-    ts.sec.to_u64()*1000000000+ts.nsec.to_u64()
-}
 fn bad()->std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
 fn pcm_size(n:u64)->bool { n>=960 && n<=LIMIT && n%4==0 }
-fn session(silent:bool,local:bool) needs { Pcm,Device,std.os.Libc } fails { std.os.Errno } {
+fn session(silent:bool,local:bool) needs { Pcm,Packet,Device,std.os.Libc } fails { std.os.Errno } {
     let _=Device.control(38,1,0,0,0)?
     let _=Device.control(4,0,0,0,0)?
-    let value=std.os.SockValue { bytes:[0u8;128] }
-    let size=std.os.SockLen { len:4 }
-    let _=std.os.Libc.getsockopt(3,std.os.SOL_SOCKET,3,mut value,mut size)?
-    if size.len!=4 || std.os.SockValue.load_u32_le(value,0)!=5 { fail bad() }
-    let _=std.os.Libc.getsockopt(3,std.os.SOL_SOCKET,39,mut value,mut size)?
-    if size.len!=4 || std.os.SockValue.load_u32_le(value,0)!=1 { fail bad() }
+    channel(3)?
     let out=Sink { silent,local }
     defer finish_audio(out)
     let sent=0u64;let started=false
@@ -41,13 +28,8 @@ fn session(silent:bool,local:bool) needs { Pcm,Device,std.os.Libc } fails { std.
     loop {
         // An idle seat may sleep indefinitely. Do not retain a live hardware
         // stream after the clock consumer stops communicating.
-        if sent>0 || (local && out.audio.ptr!=0) {
-            let wait=std.os.poll_batch(3,std.os.POLLIN)
-            if std.os.Libc.poll(mut wait,std.ffi.CNfds.from_u64(1),5000)?!=1 { fail bad() }
-        }
-        let n=try { Device.receive(3,mut bytes,32)? } catch {
-            std.os.Errno { code }=>{ if code==std.os.EINTR { continue };fail std.os.Errno { code } },
-        }
+        let end=if sent>0 || (local && out.audio.ptr!=0) { now()?+5000000000 } else { 0u64 }
+        let n=incoming(mut bytes,end)?
         if n==0 { return }
         let reply=0u64
         if local && n==1 && sent==0 && out.audio.ptr==0 && bytes[0]>=4 && bytes[0]<=6 {
@@ -56,22 +38,24 @@ fn session(silent:bool,local:bool) needs { Pcm,Device,std.os.Libc } fails { std.
             try { open_audio(mut out)? } catch { _=>{
                 finish_audio(out);out.audio=Handle {};reply=4294967295
             } }
-        } else if pcm_size(n.to_u64()) {
+        } else if pcm_size(n) {
             if out.audio.ptr==0 { if local { fail bad() };open_audio(mut out)? }
-            let count=n.to_u64()/4
+            let count=n/4
             if sent>4294967295-count { fail bad() }
-            schedule(mut out,bytes[..n.to_u64()])?
+            schedule(out,bytes[..n],started)?
             sent+=count
+        } else if n==1 && bytes[0]==RESET && (sent!=0 || local) {
+            if out.audio.ptr!=0 { stop(out)? }
+            sent=0;started=false
+            if local { finish_audio(out);out.audio=Handle {} }
         } else if n==1 && sent!=0 {
             if bytes[0]==START && !started { play(out)?;started=true }
             else if bytes[0]==CLOCK && started { reply=elapsed(out,sent)? }
-            else if bytes[0]==RESET { stop(out)?;sent=0;started=false
-                if local { finish_audio(out);out.audio=Handle {} } }
             else { fail bad() }
         } else { fail bad() }
         let ack=[0u8;4]
         for i:u64 in 0..4 { ack[i]=((reply>>(i*8))&255).to_u8() }
-        if Device.reply(3,ack,16448)?!=4 { fail bad() } // MSG_NOSIGNAL | MSG_DONTWAIT
+        outgoing(ack,now()?+5000000000)?
     }
 }
 pub fn main()->u8 needs { std.sys.Env,std.os.Libc } {
@@ -82,7 +66,7 @@ pub fn main()->u8 needs { std.sys.Env,std.os.Libc } {
     let silent=std.bytes.eq(mode,b"null")
     let local=std.bytes.eq(mode,b"local")
     if !local && !silent && !std.bytes.eq(mode,b"hdmi") { return 2 }
-    provide { Device,Pcm } {
+    provide { Device,Pcm,Packet } {
         if Device.uid()==0 { return 1 }
         try { session(silent,local)?;0u8 } catch { _=>1u8 }
     }

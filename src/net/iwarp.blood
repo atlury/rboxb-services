@@ -13,19 +13,23 @@ fn checksum(data:[u8])->u64 {
     4294967295^x
 }
 fn size(n:u64)->u64 { 24+((n+3)/4)*4 }
+fn stamp_crc(mut b:[u8]) {
+    let end=b.len-4;let crc=checksum(b[..end])
+    for i:u64 in 0..4 { b[end+i]=((crc>>(8*i))&255).to_u8() }
+}
 fn frame(mut b:[u8],n:u64,msn:u64)->u64 {
     put(mut b,0,18+n,2)
     b[2]=65;b[3]=67
     put(mut b,12,msn,4)
     let end=size(n)-4
     for i:u64 in 20+n..end { b[i]=0 }
-    let crc=checksum(b[..end])
-    for i:u64 in 0..4 { b[end+i]=((crc>>(8*i))&255).to_u8() }
+    stamp_crc(mut b[..end+4])
     end+4
 }
 fn valid(b:[u8],msn:u64)->bool {
     if b.len<24 || b.len>size(PAYLOAD) || get(b,0,2)<18 || size(get(b,0,2)-18)!=b.len { return false }
     if get(b,2,2)!=0x4143 || get(b,4,8)!=0 || get(b,12,4)!=msn || get(b,16,4)!=0 { return false }
+    for i:u64 in 2+get(b,0,2)..b.len-4 { if b[i]!=0 { return false } }
     checksum(b[..b.len-4])==std.bytes.load_u32_le(b,b.len-4).to_u64()
 }
 fn negotiate(client:bool) needs { Io } fails { std.os.Errno } {
@@ -122,6 +126,18 @@ fn counterexample()->u64 {
     for n:u64 in 0..8193 {
         let total=size(n)
         if total<24+n || total>27+n || total>8216 || total%4!=0 { return n+1 }
+    }
+    for n:u64 in 1..5 {
+        let b=[0u8;28]
+        let _=frame(mut b,n,1)
+        if !valid(b,1) || valid(b,2) || valid(b[..27],1) { return 8200+n }
+        for i:u64 in 20+n..24 {
+            b[i]=1;stamp_crc(mut b)
+            if valid(b,1) { return 8210+i }
+            b[i]=0
+        }
+        stamp_crc(mut b);b[20]=1
+        if valid(b,1) { return 8240+n }
     }
     0
 }

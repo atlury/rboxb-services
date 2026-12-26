@@ -24,12 +24,19 @@ fn transmit(mut c:Channel,level:u8,frame:[u8],track:bool) needs { Io } fails { s
     if level==FIRST { n=seal(mut c.first.tx,c.r,level,frame,mut buf)?;next=c.first.tx.number }
     else if level==HS { n=seal(mut c.hs.tx,c.r,level,frame,mut buf)?;next=c.hs.tx.number }
     else { n=seal(mut c.app.tx,c.r,level,frame,mut buf)?;next=c.app.tx.number }
-    if !c.r.client && !c.validated {
-        if c.credit<n { return }
-        c.credit-=n
+    let limited= !c.r.client && !c.validated
+    if limited && c.credit<n { return }
+    // A full socket has not consumed a probe, credit or a packet number
+    // on the wire. Retry these exact bytes without resealing the packet.
+    let end=earlier(c.deadline,c.delivery)
+    loop {
+        let sent=send(NET,buf[..n])?
+        if sent!=0 { check(sent==n)?;break }
+        wait(0,WRITE,0,end)?
+        check(now()?<end)?
     }
-    let sent=send(NET,buf[..n])?
-    if track && sent==n {
+    if limited { c.credit-=n }
+    if track {
         c.flight.sent[c.flight.count]=next-1;c.flight.count+=1
     }
 }
@@ -152,9 +159,9 @@ fn reliable(mut c:Channel,level:u8,frame:[u8]) needs { Io } fails { std.os.Errno
     let delay=probe(c.timer)
     c.flight=Flight { level }
     for attempt:u64 in 0..c.flight.sent.len {
-        let start=now()?;let end=start+delay
-        check(start<earlier(c.deadline,c.delivery))?
+        check(now()?<earlier(c.deadline,c.delivery))?
         transmit(mut c,level,frame,true)?
+        let start=now()?;let end=start+delay
         while !c.flight.done && now()?<end { step(mut c,0,end)? }
         if c.flight.done {
             if level!=FIRST && attempt==0 { observed(mut c.timer,now()?-start) }
@@ -332,6 +339,14 @@ fn counterexample()->u64 {
     for ms:u64 in 0..256 {
         observed(mut timer,ms)
         if timer.smooth==0 || probe(timer)<20 || probe(timer)>TIMEOUT { return 1103+ms }
+    }
+    for ms in [0u64,1u64,TIMEOUT-1,TIMEOUT,TIMEOUT+1,std.u64.MAX] {
+        let t=Timer {}
+        observed(mut t,ms)
+        let x=if ms<1 { 1u64 } else if ms>=15000 { 15000u64 } else { ms }
+        if t.smooth!=x || t.variation!=x/2 || probe(t)>TIMEOUT { return 1400 }
+        observed(mut t,std.u64.MAX)
+        if t.smooth!=(7*x+15000)/8 || t.variation!=(3*(x/2)+15000-x)/4 { return 1401 }
     }
     // Four-octet packet number, authentication tag, largest offset,
     // length and frame type all fit the minimum QUIC datagram budget.

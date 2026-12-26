@@ -25,14 +25,16 @@ fn stamp(clock:i32)->u64 needs { Io } fails { std.os.Errno } {
     check(ts.sec>=0 && ts.sec<=8589934591 && ts.nsec>=0 && ts.nsec<1000000000)?
     ts.sec.to_u64()*1000000000+ts.nsec.to_u64()
 }
-fn transfer(mut data:[u8],write:bool,end:u64) needs { Io } fails { std.os.Errno } {
+fn transfer(fd:i32,mut data:[u8],write:bool,end:u64) needs { Io } fails { std.os.Errno } {
     let at=0u64
     while at<data.len {
         check(now()?<end)?
-        wait(0,if write { WRITE } else { READ },0,end)?
-        if write { at+=send(NET,data[at..])? }
+        let event=if write { WRITE } else { READ }
+        if fd==LOCAL { wait(event,0,0,end)? } else { wait(0,event,0,end)? }
+        check(now()?<end)?
+        if write { at+=send(fd,data[at..])? }
         else {
-            let n=receive(NET,mut data[at..],false)?
+            let n=receive(fd,mut data[at..],false)?
             check(n!=0)?
             if n>0 { at+=n.to_u64() }
         }
@@ -47,7 +49,7 @@ fn pause(client:bool,delay:u64) needs { Io } fails { std.os.Errno } {
         let t=now()?
         if t>=until { check(client)?;return }
         let f=Interests { local:watch(LOCAL,READ),net:watch(NET,READ),aux:watch(-1,0) }
-        let n=try { Io.poll(mut f,2,(until-t).to_i32())? } catch {
+        let n=try { Io.poll(mut f,2,poll_ms(t,until))? } catch {
             std.os.Errno { code }=>{ if retry(code) { continue };fail std.os.Errno { code } },
         }
         if n>0 {
@@ -82,17 +84,17 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
         for i:u64 in 0..32 { seed[i]=config[i] }
         mldsa65_keygen(seed,mut pair)
         std.mem.volatile_zero(mut seed);std.mem.volatile_zero(mut config)
-        let last=0u64
+        let earliest=0u64
         loop {
             let end=now()?+MAX_RTT
-            transfer(mut data[..40],false,end)?
+            transfer(NET,mut data[..40],false,end)?
             check(std.bytes.eq(data[..8],b"RBTIME01"))?
-            check(end>=last+1000)?
-            last=end
+            check(now()?>=earliest)?
             put(mut data,40,stamp(0)?,8)
             let sig=sign_checked(pair,data[..48])?
+            earliest=now()?+1000
             for i:u64 in 0..3309 { data[48+i]=sig[i] }
-            transfer(mut data,true,end)?
+            transfer(NET,mut data,true,end)?
             if n==32 { return }
             pause(false,75000)?
         }
@@ -114,8 +116,8 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
         let end=now()?+MAX_RTT
         let _=KeyOS.random(mut query[8..])?
         let start=stamp(BOOTTIME)?
-        transfer(mut query,true,end)?
-        transfer(mut data,false,end)?
+        transfer(NET,mut query,true,end)?
+        transfer(NET,mut data,false,end)?
         check(std.crypto.ct_eq(query,data[..40]))?
         let sig=[0u8;3309]
         for i:u64 in 0..3309 { sig[i]=data[48+i] }
@@ -145,7 +147,7 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
         // Provide the full interval so policy never has to assume symmetric delay.
         let report=[0u8;24]
         put(mut report,0,utc,8);put(mut report,8,start,8);put(mut report,16,finish,8)
-        check(send(LOCAL,report)?==24)?
+        transfer(LOCAL,mut report,true,now()?+TIMEOUT)?
         if !monitor { return }
         pause(true,if warm>0 { 2000 } else { 60000 })?
         if warm>0 { warm-=1 }
@@ -157,10 +159,23 @@ fn counterexample()->u64 {
         let a=x%3-1;let b=(x/3)%3-1;let c=x/9-1
         if agree(a*10000,b*2000,c*3000)!=(if a==b && b==c { a*2000 } else { 0 }) { return 2004+i }
     }
-    if correction(-2000000,2000000)!=0 || correction(1000000,2000000)!=0 ||
-        correction(1001000,2000000)!=1001 || correction(-2000000,-1001000)!= -1001 ||
-        correction(60000000000,60000000000)!=10000 || correction(1,60000000001)!=0 ||
-        correction(-60000000000,-10000000)!= -10000 || correction(2000000,1)!=0 { return 2031 }
+    // Cross each dead-band, saturation and acceptance boundary in both
+    // directions. The oracle uses the distance of the interval from zero.
+    let grid=[-60000000001i64,-60000000000i64,-10000001i64,-10000000i64,-9999999i64,
+        -1001000i64,-1000001i64,-1000000i64,-999999i64,0i64,999999i64,1000000i64,
+        1000001i64,1001000i64,9999999i64,10000000i64,10000001i64,60000000000i64,60000000001i64]
+    for i:u64 in 0..grid.len {
+        for j:u64 in 0..grid.len {
+            let low=grid[i];let high=grid[j];let us=0i64
+            if i<=j && i>0 && j+1<grid.len {
+                let d=if low>0 { low } else if high<0 { -high } else { 0i64 }
+                if d>1000000 { us=d/1000 }
+                if us>10000 { us=10000 }
+                if high<0 { us= -us }
+            }
+            if correction(low,high)!=us { return 2100+i*grid.len+j }
+        }
+    }
     if permitted(10,10) || permitted(10,9) || !permitted(10,11) || !permitted(10,60000000010) ||
         permitted(10,60000000011) || permitted(std.u64.MAX,0) { return 2003 }
     for n:u64 in 0..2002 {

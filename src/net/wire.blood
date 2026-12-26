@@ -37,11 +37,16 @@ fn now()->u64 needs { Io } fails { std.os.Errno } {
     ts.sec.to_u64()*1000+ts.nsec.to_u64()/1000000
 }
 fn watch(fd:i32,events:i16)->Watch { Watch { fd:if events==0 { -1 } else { fd },events } }
+fn poll_ms(t:u64,until:u64)->i32 {
+    if t>=until { return 0 }
+    if until-t>2147483647 { return 2147483647 }
+    (until-t).to_i32()
+}
 fn wait(a:i16,b:i16,c:i16,until:u64) needs { Io } fails { std.os.Errno } {
     let t=now()?
     if t>=until { return }
     let items=Interests { local:watch(LOCAL,a),net:watch(NET,b),aux:watch(AUX,c) }
-    let _=try { Io.poll(mut items,3,(until-t).to_i32())? } catch {
+    let _=try { Io.poll(mut items,3,poll_ms(t,until))? } catch {
         std.os.Errno { code }=>{ if retry(code) { return };fail std.os.Errno { code } },
     }
     check((items.local.ready|items.net.ready|items.aux.ready)&32==0)?
@@ -87,11 +92,16 @@ fn earlier(end:u64,active:u64)->u64 {
     if active!=0 && active<end { active } else { end }
 }
 fn transport_counterexample()->u64 {
-    for t:u64 in 1..6 {
+    if poll_ms(0,std.u64.MAX)!=2147483647 || poll_ms(0,2147483648)!=2147483647 ||
+       poll_ms(0,2147483647)!=2147483647 || poll_ms(std.u64.MAX-1,std.u64.MAX)!=1 ||
+       poll_ms(std.u64.MAX,0)!=0 { return 30002 }
+    for t:u64 in 0..6 {
         for a:u64 in 0..6 {
             for b:u64 in 0..6 {
                 let limit=earlier(earlier(t,a),b)
                 for i:u64 in 0..7 {
+                    let ms=if i<limit { (limit-i).to_i32() } else { 0i32 }
+                    if poll_ms(i,limit)!=ms { return 30003 }
                     if (i<limit)!=(i<t && (a==0 || i<a) && (b==0 || i<b)) { return 30001 }
                 }
             }

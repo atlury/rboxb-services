@@ -31,7 +31,9 @@ fn page_ok(off:u64,n:u64)->bool {
     off<REGION && n>=8 && n<=MAX_RPC && n<=REGION-off && n<=PAGE-off%PAGE
 }
 fn load(mut dst:[u8],addr:u64) needs { Homa } { let _=Homa.copy_in(mut dst,addr,dst.len) }
-fn rpc(base:u64,peer:[u8],payload:[u8],id:u64,cookie:u64,end:u64)->u64 needs { Homa,Io } fails { std.os.Errno } {
+// Return zero only for a transient error. The event loop retains the
+// payload while servicing the reverse direction and recycling pages.
+fn rpc(base:u64,peer:[u8],payload:[u8],id:u64,cookie:u64)->u64 needs { Homa } fails { std.os.Errno } {
     check(payload.len>=8 && payload.len<=MAX_RPC)?
     let s=base+REGION
     // sockaddr_in, iovec, homa_sendmsg_args, id_out. Each lies outside
@@ -43,39 +45,48 @@ fn rpc(base:u64,peer:[u8],payload:[u8],id:u64,cookie:u64,end:u64)->u64 needs { H
     if id==0 { little(mut b,48,8,s+64) }
     let _=Homa.copy_out(s,b);let _=Homa.copy_out(s+TX,payload)
     let m=Message { name:s,vec:s+16,count:1,control:s+32,len:32 }
-    loop {
-        check(now()?<end)?
-        let n=try { Homa.request(NET,m,DONTWAIT|NOSIGNAL)? } catch {
-            std.os.Errno { code }=>{ if retry(code) { wait(0,WRITE,0,end)?;continue };fail std.os.Errno { code } },
-        }
-        check(n==payload.len.to_i64())?
-        if id!=0 { return 0 }
-        load(mut b[..8],s+64)
-        let out=std.bytes.load_u64_le(b,0)
-        check(out!=0 && out&1==0)?
-        return out
+    let n=try { Homa.request(NET,m,DONTWAIT|NOSIGNAL)? } catch {
+        std.os.Errno { code }=>{ if retry(code) { return 0 };fail std.os.Errno { code } },
     }
+    check(n==payload.len.to_i64())?
+    if id!=0 { return id }
+    load(mut b[..8],s+64)
+    let out=std.bytes.load_u64_le(b,0)
+    check(out!=0 && out&1==0)?
+    out
 }
 fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
-    let buf=[0u8;16384]
+    let tx=[0u8;16384];let rx=[0u8;16384];let ack=[0u8;8]
     let args=[0u8;104]
     let s=base+REGION
-    let seq=0u64;let expected=1u64;let pending=0u64
+    let seq=0u64;let expected=1u64
+    let queued=0u64;let pending=0u64
+    let reply=0u64;let at=0u64;let size=0u64
     let eof=false;let done=false
-    let idle=now()?+TIMEOUT;let reply=0u64
-    while !eof || !done || pending!=0 {
-        let end=earlier(idle,reply)
-        let local=if pending==0 && !eof { READ } else { 0i16 }
-        wait(local,READ,0,end)?
-        check(now()?<end)?
-        if local!=0 {
-            let n=receive(LOCAL,mut buf[8..],false)?
+    let idle=now()?+TIMEOUT;let outbound=0u64;let inbound=0u64
+    while !eof || !done || queued!=0 || pending!=0 || reply!=0 {
+        let end=earlier(earlier(idle,outbound),inbound)
+        let local=if pending==0 && queued==0 && !eof { READ } else { 0i16 }
+        if at<size { local=local|WRITE }
+        let net=if queued!=0 || (reply!=0 && at==size) { READ|WRITE } else { READ }
+        wait(local,net,0,end)?
+        let t=now()?
+        check(t<end)?
+        if local&READ!=0 {
+            let n=receive(LOCAL,mut tx[8..],false)?
             if n>=0 {
                 seq+=1;check(seq<=4294967295)?
-                put(mut buf,0,seq,8);eof=n==0
-                reply=now()?+TIMEOUT
-                pending=rpc(base,peer,buf[..8+n.to_u64()],0,seq,end)?
+                put(mut tx,0,seq,8);eof=n==0
+                queued=8+n.to_u64();outbound=t+TIMEOUT
             }
+        }
+        if at<size { at+=send(LOCAL,rx[at..size])? }
+        if reply!=0 && at==size && rpc(base,peer,rx[..8],reply,0)?!=0 {
+            reply=0;inbound=0;idle=t+TIMEOUT
+        }
+        if queued!=0 {
+            pending=rpc(base,peer,tx[..queued],0,seq)?
+            if pending!=0 { queued=0 }
         }
         // Return the preceding receive page exactly once, including on EAGAIN.
         let _=Homa.copy_out(s,args)
@@ -87,31 +98,35 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
         check(n>=8 && m.namelen==16 && std.bytes.eq(args[..8],peer[..8]) && std.bytes.load_u32_le(args,32)==1)?
         let off=std.bytes.load_u32_le(args,40).to_u64()
         check(page_ok(off,n.to_u64()))?
-        load(mut buf[..n.to_u64()],base+off)
         let id=std.bytes.load_u64_le(args,16);let cookie=std.bytes.load_u64_le(args,24)
         args=[0u8;104];little(mut args,32,4,1);little(mut args,40,4,off)
         if id&1==0 {
-            check(id!=0 && id==pending && cookie==seq && n==8 && get(buf,0,8)==seq)?
-            pending=0;reply=0
+            check(id!=0 && id==pending && cookie==seq && n==8)?
+            load(mut ack,base+off)
+            check(get(ack,0,8)==seq)?
+            pending=0;outbound=0
         } else {
-            check(!done && cookie==0 && get(buf,0,8)==expected)?
+            check(!done && reply==0 && cookie==0)?
+            size=n.to_u64();at=8;reply=id;inbound=t+TIMEOUT
+            load(mut rx[..size],base+off)
+            check(get(rx,0,8)==expected)?
             expected+=1
             if n==8 { done=true;let _=Io.finish(LOCAL,1)? }
-            let i=8u64
-            while i<n.to_u64() {
-                wait(WRITE,0,0,end)?;check(now()?<end)?
-                i+=send(LOCAL,buf[i..n.to_u64()])?
-            }
-            let _=rpc(base,peer,buf[..8],id,0,end)?
         }
-        idle=now()?+TIMEOUT
+        idle=t+TIMEOUT
     }
 }
+fn server_port(port:u64)->bool { port>0 && port<32768 }
 fn run(client:bool) needs { Homa,Io,std.os.Libc } fails { std.os.Errno } {
     socket(NET,2,HOMA)?
     check(option(NET,39)?==2 && option(AUX,39)?==1 && option(AUX,3)?==5)?
+    let addr=std.os.SockAddrIn { len:0,family:0,port:0,addr:0,zero:[0u8;120] }
+    let size=std.os.SockLen { len:128 }
+    let _=std.os.Libc.getsockname(NET,mut addr,mut size)?
+    let port=addr.port.to_u64()
+    check(size.len==16 && addr.len==2 && addr.family==0 && server_port((port%256)*256+port/256))?
     let peer=[0u8;16]
-    check(receive(AUX,mut peer,true)?==16 && peer[0]==2 && peer[1]==0 && get(peer,2,2)>0 && get(peer,2,2)<32768)?
+    check(receive(AUX,mut peer,true)?==16 && peer[0]==2 && peer[1]==0 && server_port(get(peer,2,2)))?
     let base=Homa.map(0,MAP_SIZE,3,34,-1,0)
     check(base!=0 && base<=std.u64.MAX-MAP_SIZE)?
     defer { let _=Homa.release(base,MAP_SIZE) }
@@ -128,5 +143,12 @@ fn counterexample()->u64 {
     for i:u64 in 1..1025 {
         if page_ok(REGION-i,8)!=(i>=8) || page_ok(PAGE-i,8)!=(i>=8) { return i }
     }
+    for i:u64 in 0..REGION/PAGE {
+        let end=(i+1)*PAGE
+        if !page_ok(end-MAX_RPC,MAX_RPC) || page_ok(end-MAX_RPC+1,MAX_RPC) ||
+            !page_ok(end-8,8) || page_ok(end-7,8) || page_ok(end,8)!=(end<REGION) { return 1100+i }
+    }
+    if page_ok(std.u64.MAX,8) || page_ok(0,7) || page_ok(0,std.u64.MAX) ||
+        server_port(0) || !server_port(1) || !server_port(32767) || server_port(32768) { return 1400 }
     0
 }

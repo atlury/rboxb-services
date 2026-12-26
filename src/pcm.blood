@@ -22,21 +22,29 @@ fn open_audio(mut out:Sink) needs { Pcm } fails { std.os.Errno } {
     let s16le=2i32;let interleaved=3i32
     if Pcm.setup(out.audio.ptr,s16le,interleaved,2,RATE.to_u32(),0,latency(out))<0 { fail bad() }
 }
-fn schedule(mut out:Sink,pcm:[u8]) needs { Pcm,Device } fails { std.os.Errno } {
-    let at=0u64
-    let end=now()+250000000
+const ESTRPIPE:i32=86 // Linux
+fn interrupted(n:i64)->bool { n== -std.os.EPIPE.to_i64() || n== -ESTRPIPE.to_i64() }
+fn schedule(out:Sink,pcm:[u8],started:bool) needs { Pcm,Packet } fails { std.os.Errno } {
+    let at=0u64;let recoveries=0u64
+    let end=now()?+250000000
     while at<pcm.len {
-        let current=now()
-        if current==0 || current>=end { fail bad() }
+        if now()?>=end { fail bad() }
         let n=Pcm.write(out.audio.ptr,pcm[at..],(pcm.len-at)/4)
-        if n== -std.os.EINTR.to_i64() && now()<end { continue }
-        if n== -std.os.EAGAIN.to_i64() && now()<end {
-            let rc=Pcm.wait(out.audio.ptr,10)
-            if rc>=0 || rc== -std.os.EINTR { continue }
+        if n== -std.os.EAGAIN.to_i64() {
+            n=Pcm.wait(out.audio.ptr,10).to_i64()
+            if n>=0 || n== -std.os.EAGAIN.to_i64() { continue }
+        }
+        if n== -std.os.EINTR.to_i64() { continue }
+        if interrupted(n) {
+            // A reset discards old device state. Never replay accepted frames.
+            if recoveries>=4 || Pcm.prepare(out.audio.ptr)<0 { fail bad() }
+            recoveries+=1
+            continue
         }
         if n<=0 || n.to_u64()>(pcm.len-at)/4 { fail bad() }
         at+=n.to_u64()*4
     }
+    if started && recoveries>0 { play(out)? }
 }
 fn play(out:Sink) needs { Pcm } fails { std.os.Errno } {
     let state=Pcm.state(out.audio.ptr)
@@ -45,14 +53,14 @@ fn play(out:Sink) needs { Pcm } fails { std.os.Errno } {
 }
 fn stop(out:Sink) needs { Pcm } fails { std.os.Errno } {
     let rc=Pcm.drop(out.audio.ptr)
-    if (rc<0 && rc!= -std.os.EPIPE) || Pcm.prepare(out.audio.ptr)<0 { fail bad() }
+    if (rc<0 && !interrupted(rc.to_i64())) || Pcm.prepare(out.audio.ptr)<0 { fail bad() }
 }
 fn elapsed(out:Sink,sent:u64)->u64 needs { Pcm } fails { std.os.Errno } {
     let delay=Delay {}
     let r=Pcm.delay(out.audio.ptr,mut delay)
     // ALSA reports EPIPE once an unpadded stream runs out. This is
     // the end of the device timeline, not proof of audible delivery.
-    if r== -std.os.EPIPE { return sent }
+    if interrupted(r.to_i64()) { return sent }
     if r<0 { fail bad() }
     if delay.value<=0 { return sent }
     if delay.value.to_u64()>=sent { return 0 }

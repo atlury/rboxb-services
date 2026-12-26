@@ -11,6 +11,13 @@ CASES={
     'homa':('n<=PAGE-off%PAGE','n<PAGE-off%PAGE',8),
     'time':('if a>0 && b>0 && c>0','if a>0 && b>0',2012),
     'quic':('if f.sent[i]==pn','if i+1==f.count && f.sent[i]==pn',2044),
+    'wire-clamp':('return 2147483647 }','return 2147483646 }',30002),
+    'iwarp-padding':('if b[i]!=0 { return false }','if b[i]>1 { return false }',8231),
+    'homa-boundary':('n>=8 && n<=MAX_RPC','n>=8 && n<MAX_RPC',1100),
+    'homa-port':('port<32768','port<=32768',1400),
+    'time-deadband':('if low>1000000','if low>=1000000',2320),
+    'quic-clamp':('if ms>TIMEOUT { TIMEOUT }','if ms>TIMEOUT { TIMEOUT-20 }',1401),
+    'rist-setup':('target==0 && rx==0 && ack==0','target==0 && ack==0',5303),
     'rist':('n-first>=WINDOW','n-first>WINDOW',4033),
 }
 
@@ -22,10 +29,11 @@ def replace(path,old,new):
 def check(name):
     with tempfile.TemporaryDirectory() as d:
         p=Path(d)
-        worker='rbd-'+{'wire':'iwarp','varint':'quic','types':'quic'}.get(name,name)
+        module=name.partition('-')[0]
+        worker='rbd-'+{'wire':'iwarp','varint':'quic','types':'quic'}.get(module,module)
         compiler=builder['package'](p,worker)
         old,new,witness=CASES[name]
-        replace(p/(name+'.blood'),old,new)
+        replace(p/(module+'.blood'),old,new)
         for flags in (['check'],['build','--target','x86_64-unknown-linux-gnu','--release','--opt','z','-o','bad']):
             proc=sp.run([compiler,*flags],cwd=p,capture_output=True,text=True,timeout=120,
                         env=dict(os.environ,RBOX_APP=worker))

@@ -7,15 +7,15 @@ PCM='"snd_pcm_open","snd_pcm_set_params","snd_pcm_wait","snd_pcm_writei","snd_pc
 
 CLI=Path(__file__).resolve().parents[1]/"rboxb"
 
-BLOOD_REV="e68d4a12fc598949a414bc51624950a70c409520"
-SOURCE_SHA="ce63c951e8b4b7283fe6e7e5c725c215fe445d778f52c89b819dc0060bc20841"
+BLOOD_REV="8abc57c9e886230a9b51d842e0117a946288b55a"
+SOURCE_SHA="f7f1af91c356b5bbcb1ab5c679307bf83d4ede8bb2def73650f967621f725a96"
 
 # The seed and the development compiler may report the same version.
 COMPILERS={
-    "080d838acdbb85d363180e7bc3a126c56c540d308bcb4cef0b19f0864fb95478":
-        "09a78e3a68ef18ddef78ef0b0d71ab15dc3c1dae920b45c03fd0413ad347466e",
-    "ca8e8457beeb3189516e5a8c33eed8cc46b2beaecb7120795fc3794d3bcb182b":
-        "3ca290956350c4e3a3328f45033f96d136a75f3510b8c6af28e9c9ec71ae593c",
+    "dc3d87d4c299889f9618ca7358df2afedc4e2dfb3fe5d35881ff922387148b8b":
+        "4cbe98cbcf8774e513855b7f5bb0bc193c5888ca51485f5e54039c16ff8231e9",
+    "740c1fcccf076254f9855937ff9e5d4fd08d522d4f4e0f42c31ad60a23c52afa":
+        "a98eca2d267c410a4ed5c37b3f4dc4f6174de70f6d6932fc3c363aab31720555",
 }
 
 @functools.lru_cache(None)
@@ -43,7 +43,7 @@ def identity_sources(p,cli):
     for name in ("signature","mlcommon","kem","identity"):
         path=f"linux/{name}.blood"
         (p/f"{name}.blood").write_bytes(subprocess.check_output(
-            ["git","--no-replace-objects","-C",cli,"show","b1792859e9a660383ebff212717296084564f1d2:"+path],timeout=20))
+            ["git","--no-replace-objects","-C",cli,"show","b2ad6c561f1c06a240896b4111ed1967b31d1ef9:"+path],timeout=20))
 
 def quic_sources(p):
     blob=Path(os.environ["RBD_BLOOD_SOURCE"]).read_bytes()
@@ -81,21 +81,24 @@ def package(p,name,arm=False,cli=CLI):
             shutil.copyfile(Path(__file__).parent/f"src/net/{module}.blood",p/f"{module}.blood")
     elif name=="rbd-audio":
         namespace="rb"
-        symbols=PCM+',"prctl","recv","send","clock_gettime","geteuid"'
+        symbols=PCM+',"prctl","geteuid"'
         caps='.Env,.Stdio'
         shutil.copyfile(Path(__file__).parent/"src/pcm.blood",p/"pcm.blood")
     elif name=="rbd-seat":
         namespace="seat"
-        symbols='"getuid","geteuid","prctl","close_range","dup3","fexecve","getentropy","recv","send"'
+        symbols='"getuid","geteuid","prctl","close_range","dup3","fexecve","getentropy"'
         caps='.Env,.Fs'
         (p/"flags.blood").write_text(f"namespace seat\nconst NOFOLLOW:i32={32768 if arm else 131072}\n")
     elif name=="rbd-services":
         namespace="actions"
-        symbols='"recv","send","geteuid","fcntl"'
+        symbols='"getuid","geteuid","prctl","close_range","fcntl"'
         caps='.Env,.Fs,.Stdio,.Process'
     else:
         raise ValueError(name)
     if name not in NETWORK:
+        symbols+=',"clock_gettime","recv","send"'
+        ipc=(Path(__file__).parent/"src/ipc.blood").read_text()
+        (p/"ipc.blood").write_text(ipc.replace("namespace rb","namespace "+namespace))
         shutil.copyfile(Path(__file__).parent/("src/audio.blood" if namespace=="rb" else f"src/{namespace}.blood"),p/"main.blood")
     (p/"package.blood").write_text(f'Package {{ name:"{namespace}",entry:"{namespace}.main",caps:[{caps}],ffi:Ffi {{ symbols:[{symbols}] }} }}\n')
     result=subprocess.run([compiler,"test"],cwd=p,timeout=120,text=True,stdout=subprocess.PIPE,check=True)
@@ -109,7 +112,7 @@ def linux(out,name="rbd-services",cli=CLI):
         p=Path(tmp)
         compiler=package(p,name,cli=cli)
         subprocess.run([compiler,"build","--target","x86_64-unknown-linux-gnu","--release","--opt","z","-o",name],
-                       cwd=p,timeout=180,check=True)
+                       cwd=p,timeout=420,check=True) # Also runs under single-job x86 emulation.
         (p/name).chmod(0o755)
         (p/name).replace(out/name)
 

@@ -1,0 +1,63 @@
+namespace rb
+// Private Linux packet channels. Never split a packet or restart a deadline.
+extern service Packet {
+    fn time(clock:i32,mut ts:std.os.Timespec)->i32 fails { std.os.Errno } = "clock_gettime"
+    fn receive(fd:i32,mut data:[u8],flags:i32)->i64 fails { std.os.Errno } = "recv"
+    fn send(fd:i32,data:[u8],flags:i32)->i64 fails { std.os.Errno } = "send"
+}
+fn packet_error()->std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
+fn channel(fd:i32) needs { std.os.Libc } fails { std.os.Errno } {
+    let addr=std.os.SockAddrIn { len:0,family:0,port:0,addr:0,zero:[0u8;120] }
+    let size=std.os.SockLen { len:128 }
+    let _=std.os.Libc.getpeername(fd,mut addr,mut size)?
+    if size.len!=2 || addr.len!=1 || addr.family!=0 { fail packet_error() }
+    size.len=128
+    let _=std.os.Libc.getsockname(fd,mut addr,mut size)?
+    if size.len!=2 || addr.len!=1 || addr.family!=0 { fail packet_error() }
+    let kind=std.os.SockValue { bytes:[0u8;128] }
+    size.len=4
+    let _=std.os.Libc.getsockopt(fd,std.os.SOL_SOCKET,3,mut kind,mut size)?
+    if size.len!=4 || std.os.SockValue.load_u32_le(kind,0)!=5 { fail packet_error() }
+}
+fn now()->u64 needs { Packet } fails { std.os.Errno } {
+    let ts=std.os.Timespec { sec:0,nsec:0 }
+    let _=Packet.time(std.os.CLOCK_MONOTONIC,mut ts)?
+    if ts.sec<0 || ts.sec>8589934591 || ts.nsec<0 || ts.nsec>=1000000000 { fail packet_error() }
+    ts.sec.to_u64()*1000000000+ts.nsec.to_u64()
+}
+fn ready(event:i16,end:u64) needs { Packet,std.os.Libc } fails { std.os.Errno } {
+    loop {
+        let ms= -1i32
+        if end!=0 {
+            let t=now()?
+            if t>=end { fail packet_error() }
+            ms=((end-t+999999)/1000000).to_i32()
+        }
+        let f=std.os.poll_batch(3,event)
+        let n=try { std.os.Libc.poll(mut f,std.ffi.CNfds.from_u64(1),ms)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR || code==std.os.EAGAIN { continue };fail std.os.Errno { code } },
+        }
+        if n!=1 { fail packet_error() }
+        return
+    }
+}
+fn incoming(mut data:[u8],end:u64)->u64 needs { Packet,std.os.Libc } fails { std.os.Errno } {
+    loop {
+        ready(std.os.POLLIN,end)?
+        let n=try { Packet.receive(3,mut data,32|64)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR || code==std.os.EAGAIN { continue };fail std.os.Errno { code } },
+        }
+        if n<0 || n.to_u64()>data.len { fail packet_error() }
+        return n.to_u64()
+    }
+}
+fn outgoing(data:[u8],end:u64) needs { Packet,std.os.Libc } fails { std.os.Errno } {
+    loop {
+        ready(std.os.POLLOUT,end)?
+        let n=try { Packet.send(3,data,16384|64)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR || code==std.os.EAGAIN { continue };fail std.os.Errno { code } },
+        }
+        if n!=data.len.to_i64() { fail packet_error() }
+        return
+    }
+}

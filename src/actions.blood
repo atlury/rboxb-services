@@ -3,16 +3,15 @@ namespace actions
 // The launcher selects one role, working directory and private packet socket.
 // No executable, shell expression, environment variable or path comes from a window.
 extern service Port {
-    fn receive(fd:i32,mut bytes:[u8],flags:i32) -> i64 = "recv"
-    fn send(fd:i32,bytes:[u8],flags:i32) -> i64 = "send"
+    fn uid()->u32 = "getuid"
+    fn control(op:i32,...a:u64,b:u64,c:u64,d:u64)->i32 fails { std.os.Errno } = "prctl"
+    fn close_range(first:u32,last:u32,flags:i32)->i32 fails { std.os.Errno } = "close_range"
     fn user() -> u32 = "geteuid"
     fn cloexec(fd:i32,op:i32,flags:i32) -> i32 = "fcntl"
 }
 const CAP:u64=4096
 const TMPFILE_BIT:i32=4194304
 const AT_SYMLINK_FOLLOW:i32=1024
-const MSG_TRUNC:i32=32
-const MSG_NOSIGNAL:i32=16384
 const F_SETFD:i32=2
 fn digit(b:u8) -> bool { b>=48 && b<=57 }
 fn hex(b:u8) -> bool { digit(b) || b>=65 && b<=70 || b>=97 && b<=102 }
@@ -282,27 +281,52 @@ fn dispatch(role:str,request:str,mut pending:str) -> str needs { std.sys.Process
     if role=="devices" { pending=if op=="usb" { report.clone() } else { "".clone() } }
     report
 }
+// The installed launcher requires root ownership. Private, unprivileged
+// launches can also use the account's own executable copies.
+fn applet(fd:i32,optional:bool)->bool needs { Port,std.os.Libc } fails { std.os.Errno } {
+    let st=std.sys.zero_stat()
+    let _=try { std.os.Libc.fstat(fd,mut st)? } catch {
+        std.os.Errno { code }=>{ if optional && code==std.os.EBADF { return false };fail std.os.Errno { code } },
+    }
+    let owner=std.sys.stat_uid(st)
+    if (owner!=0 && owner!=Port.user()) || std.sys.stat_meta(st).kind!=.File || std.sys.stat_nlink(st)!=1 ||
+        std.sys.stat_mode(st)&3090!=0 || std.sys.stat_mode(st)&73==0 || std.os.Libc.fcntl(fd,3,0)?&3!=0 ||
+        Port.cloexec(fd,F_SETFD,1)!=0 { fail invalid() }
+    true
+}
+fn serve(role:str) needs { Packet,Port,std.os.Libc,std.sys.Process } fails { std.os.Errno } {
+    if Port.user()==0 || Port.uid()!=Port.user() { fail invalid() }
+    let _=Port.control(38,1,0,0,0)? // no new privileges
+    let _=Port.control(4,0,0,0,0)?  // non-dumpable
+    let first=if role=="archives" { 8u32 } else if role=="drives" { 4u32 } else { 5u32 }
+    let _=Port.close_range(first,4294967295,0)?
+    channel(3)?
+    if Port.cloexec(3,F_SETFD,1)!=0 { fail invalid() }
+    if role=="archives" { for fd:i32 in 4..7 { let _=applet(fd,false)? } }
+    if role=="updates" { let _=applet(4,false)? }
+    let files=role=="archives" && applet(7,true)?
+    let clock=role=="devices" && applet(4,true)?
+    let pending="".clone()
+    let raw=[0u8;160]
+    loop {
+        let size=incoming(mut raw,0)?
+        if size==0 { return }
+        let req=std.text.from_utf8_lossy(raw[..size])
+        let reply=if req=="sample" && !clock { "Error  Local time provider unavailable." }
+            else if (req=="seal" || req=="unseal" || req=="sealpack" || req=="openpack") && !files { "Error  Private files disabled." }
+            else { dispatch(role,req,mut pending) }
+        if reply.len==0 || reply.len>CAP { fail invalid() }
+        outgoing(reply,now()?+5000000000)?
+    }
+}
 pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
     let args=std.os.args_bytes()
     if args.len()!=1 { return 2 }
     let role=std.text.from_utf8_lossy(args[0].view_of())
     if role=="--help" { return 0 }
     if role!="archives" && role!="devices" && role!="drives" && role!="updates" { return 2 }
-    provide { Port,std.sys.SystemProcess } {
-        if Port.user()==0 || Port.cloexec(3,F_SETFD,1)!=0 { return 1 }
-        let files=role=="archives" && Port.cloexec(7,F_SETFD,1)==0
-        let clock=role=="devices" && Port.cloexec(4,F_SETFD,1)==0
-        let pending="".clone()
-        let raw=[0u8;160]
-        loop {
-            let size=Port.receive(3,mut raw,MSG_TRUNC)
-            if size<=0 || size>160 { return 0 }
-            let req=std.text.from_utf8_lossy(raw[..size.to_u64()])
-            let reply=if req=="sample" && !clock { "Error  Local time provider unavailable." }
-                else if (req=="seal" || req=="unseal" || req=="sealpack" || req=="openpack") && !files { "Error  Private files disabled." }
-                else { dispatch(role,req,mut pending) }
-            if reply.len==0 || reply.len>CAP || Port.send(3,reply,MSG_NOSIGNAL)!=reply.len.to_i64() { return 1 }
-        }
+    provide { Packet,Port,std.sys.SystemProcess } {
+        try { serve(role)?;0u8 } catch { _=>1u8 }
     }
 }
 test "exact role and target" {
