@@ -1,0 +1,28 @@
+#!/bin/sh
+# Offline x86 Linux. Optional applet tree contains zpk, tar, zip, unzip and ntpdig.
+set -eu
+root=$(cd "$(dirname "$0")" && pwd -P)
+image=sha256:cc082a4f361a2860c78b194f7fa186546e3d09e1988b8711f970425793a1c4ed
+case $# in
+  0) set -- ;;
+  1) set -- -v "$(cd "$1" && pwd -P):/tools:ro" ;;
+  *) exit 2 ;;
+esac
+docker run --rm --network=none --read-only --cap-drop=ALL --security-opt no-new-privileges \
+    --pids-limit 96 --memory 1g --user 65534:65534 --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m,mode=1777 \
+    -e HOME=/tmp -v rbd-linux-blood:/cache:ro -v "$root:/work:ro" "$@" --entrypoint /bin/sh "$image" -ec '
+    compiler=/cache/blood-0.0.20
+    echo "f54cf4814a6193ece63b8525ee6fb782a3195273b76768053d1bf0027186eed7  $compiler/blood" | sha256sum -c -
+    export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
+    export PATH="$compiler:$PATH" BLOOD_STD_STORE="$compiler/std-store"
+    cd /tmp
+    python3 -IB /work/build.py /tmp
+    set -- storage
+    if test -d /tools; then
+        mkdir rboxb
+        for f in zpk tar zip unzip ntpdig; do cp /tools/$f rboxb/; done
+        chmod 700 rboxb/*
+        set -- "$@" archives clock packages
+    fi
+    python3 -IBu /work/tests/services_test.py /tmp "$@"
+'

@@ -1,18 +1,27 @@
 # rboxb-services
 
-Optional Linux services for rboxb and rboxb-desktop. Each service has a fixed job and can be installed separately. The desktop remains usable without them.
+Small, separately installed Linux workers for [rboxb-desktop](https://github.com/atlury/rboxb-desktop). [rboxb](https://github.com/atlury/rboxb) owns the applets, signed transactions, archive formats and cryptographic primitives. No compiler, kernel, system image or third-party daemon is bundled.
 
-## Ownership
+## Per-window workers
 
-* [rboxb](https://github.com/atlury/rboxb) owns reusable Blood code, standalone tools, cryptographic primitives and zpk transactions.
-* This repository owns the operating system workers and their tests. A user session may submit only bounded operations under its own authority. A privileged service must own its device handles and enforce its own policy.
-* [rboxb-desktop](https://github.com/atlury/rboxb-desktop) owns windows, presentation, input interpretation and private IPC clients. Virtual sessions do not inherit physical hardware access.
+An ordinary local user starts one worker on a private Unix sequenced-packet socket. The launcher selects a private 0700 working directory and passes the socket as descriptor 3. Each request is one printable ASCII packet up to 160 bytes. Reports are at most 4096 bytes. No shell, arbitrary program names, signing keys or privilege grants are part of this interface. The worker refuses root. A virtual desktop gets no hardware capabilities.
 
-## Implementation order
+| Role | Authority supplied by the trusted launcher | Operations |
+|---|---|---|
+| devices | Existing OS account permissions, optional ntpdig on fd 4 | NetworkManager profiles, Bluetooth, USBGuard, printer queues, Print.pdf, Scan.png and a loopback clock observation |
+| drives | Existing account and device policy | Enumerate volumes, ask UDisks to mount or unmount by UUID, build Volume.img or repair to a new Repaired.img |
+| archives | tar, zip and unzip on fds 4 through 6 | Pack Source into Outbox.tar or Outbox.zip. Extract Inbox.tar or Inbox.zip to new FromTar or FromZip directories. |
+| updates | zpk on fd 4, preprovisioned local trust and repository | Review, apply a matching plan once, audit and roll back a private tree |
 
-1. Move the existing device, drive and private update worker and keep its socket contract working.
-2. Separate seat ownership, clock observations and audio output from the desktop.
-3. Use the shared network and archive modules from the pinned applets. Keep connections authenticated with pure post-quantum identities and key establishment.
-4. Test in disposable environments. Record exactly which device and transport paths have run. Never treat a provider name or a compiled adapter as evidence of hardware support.
+Install the tools independently, under root-owned directories. The desktop pins executable descriptors before dropping them into each worker. An optional provider can be missing. A missing response after submission calls for inspecting the actual state before retrying. The worker has the permissions of its user. Its interface limits what a window can request, while OS policy still controls each provider.
 
-Keep credentials, private data, toolchains, kernel images and boot configuration outside this source tree.
+Signed updates use the existing ML-DSA-65 verifier. Signing and distribution of trust material stay outside the worker. Local IPC uses inherited descriptors. The only time query goes to a local [NTP](https://www.rfc-editor.org/rfc/rfc5905.html) responder, is marked unauthenticated and cannot set the clock. Provision trusted time independently. System Wi-Fi and Bluetooth retain their own link security. These workers do not open a remote management listener or replace the running OS.
+
+## Build and check
+
+Use Blood with the matching standard library and Linux linker. Run from the repository root.
+
+    python3 -IB build.py bin
+    sh verify.sh
+
+The offline test uses a locally installed Linux builder image and the rbd-linux-blood volume. A second argument to the shell command, e.g. **sh verify.sh /absolute/path/to/tools**, adds archive, loopback and signed transaction checks. The tools directory must contain only disposable copies of the five named applets. No host devices or live user files are needed. For the ARM64 cross-build and local session installation see [the desktop guide](https://github.com/atlury/rboxb-desktop/blob/main/platform/SERVICES.md).
