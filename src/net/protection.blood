@@ -86,9 +86,12 @@ fn header(mut buf:[u8],r:Route,level:u8,n:u64,length:u64)->u64 {
     i
 }
 const LIMIT_PN:u64=8388608
+fn packet_size(level:u8,length:u64)->u64 {
+    if level==FIRST { 1200u64 } else { length+(if level==HS { 45u64 } else { 29u64 }) }
+}
 fn seal(mut p:Protection,r:Route,level:u8,frame:[u8],mut buf:[u8])->u64 fails { std.os.Errno } {
     check(p.width!=0 && p.number<LIMIT_PN && frame.len<=1154)?
-    let n=if level==FIRST { 1200u64 } else { frame.len+(if level==HS { 45u64 } else { 29u64 }) }
+    let n=packet_size(level,frame.len)
     let at=header(mut buf,r,level,p.number,n)
     let plain=[0u8;1154]
     for i:u64 in 0..frame.len { plain[i]=frame[i] }

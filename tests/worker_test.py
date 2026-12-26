@@ -99,11 +99,12 @@ def startup():
         a.sendall(b'x'*161)
         finished(p,1,b'I')
     a,b=pair()
+    a.sendall(b"A00000000")
     with a,worker('seat','activate',[b],'seat') as p:
         packet=a.recv(10)
         assert len(packet)==9 and packet[0]==65
         a.sendall(packet)
-        finished(p,0,b'WI')
+        finished(p,0,b'IW')
     a,b=pair()
     with a,worker('seat','suspend',[b],'late-seat') as p:
         packet=a.recv(10)
@@ -117,7 +118,7 @@ def audio():
     with a,worker('audio','local',[b],'audio') as p:
         for data in [3,4,3,4,bytes(960),1,bytes(960),2,3,3]:
             a.sendall(bytes([data]) if isinstance(data,int) else data)
-            assert a.recv(8)==struct.pack('<I',480 if data==2 else 0)
+            assert a.recv(8)==struct.pack('<I',0)
         a.close()
         finished(p,0,b'IWA')
     a,b=pair()

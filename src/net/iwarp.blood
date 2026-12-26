@@ -20,6 +20,7 @@ fn stamp_crc(mut b:[u8]) {
 fn frame(mut b:[u8],n:u64,msn:u64)->u64 {
     put(mut b,0,18+n,2)
     b[2]=65;b[3]=67
+    for i:u64 in 4..20 { b[i]=0 }
     put(mut b,12,msn,4)
     let end=size(n)-4
     for i:u64 in 20+n..end { b[i]=0 }
@@ -75,7 +76,7 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
             if n==0 { eof=true;let _=Io.finish(NET,1)? }
             if n>0 {
                 check(out_id<=4294967295)?
-                outbound=now()?+TIMEOUT
+                outbound=now()?+TIMEOUT;idle=outbound
                 pending=frame(mut tx,n.to_u64(),out_id)
                 out_id+=1;sent=0
             }
@@ -90,7 +91,7 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
             let n=receive(NET,mut rx[got..need],false)?
             if n==0 { check(got==0)?;done=true;let _=Io.finish(LOCAL,1)? }
             if n>0 {
-                if got==0 { inbound=now()?+TIMEOUT }
+                if got==0 { inbound=now()?+TIMEOUT;idle=inbound }
                 got+=n.to_u64()
                 if got==2 {
                     let len=get(rx,0,2)
@@ -127,6 +128,19 @@ fn counterexample()->u64 {
         let total=size(n)
         if total<24+n || total>27+n || total>8216 || total%4!=0 { return n+1 }
     }
+    let empty=[1u8;24]
+    let _=frame(mut empty,0,1)
+    if !valid(empty,1) { return 8250 }
+    for i:u64 in 2..20 {
+        empty[i]=empty[i]^1;stamp_crc(mut empty)
+        if valid(empty,1) { return 8251+i }
+        empty[i]=empty[i]^1
+    }
+    empty[1]=17;stamp_crc(mut empty)
+    if valid(empty,1) { return 8271 }
+    let large=[0u8;8220]
+    let len=frame(mut large,PAYLOAD+1,1)
+    if valid(large[..len],1) { return 8272 }
     for n:u64 in 1..5 {
         let b=[0u8;28]
         let _=frame(mut b,n,1)

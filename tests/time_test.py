@@ -41,6 +41,18 @@ def exchange(wrong=False,replay=None,grant=b""):
                 if p.poll() is None:p.kill()
                 p.wait(4)
 
+for grant in (b"",b"ADVANCE1",b"SLEW0001",b"WATCH001"):
+    read,client=socket.socketpair()
+    tx,left=tcp()
+    with read,left:
+        left.settimeout(4)
+        c=spawn('time','client',[client,tx,config(bytes(1952)+grant)])
+        try:
+            assert c.wait(4)==1 and not left.recv(1) and not read.recv(1)
+        finally:
+            if c.poll() is None:c.kill()
+            c.wait(4)
+
 old=exchange()
 exchange(wrong=True)
 exchange(replay=old)

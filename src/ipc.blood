@@ -33,6 +33,9 @@ fn packet_ms(t:u64,end:u64)->i32 {
     if ms>2147483647 { 2147483647 } else { ms.to_i32() }
 }
 fn packet_counterexample()->u64 {
+    for t in [2147483646000001u64,2147483647000000u64,2147483647000001u64] {
+        if packet_ms(0,t)!=2147483647 { return 6110 }
+    }
     if packet_ms(std.u64.MAX,0)!= -1 || packet_ms(1,std.u64.MAX)!=2147483647 { return 6101 }
     for i:u64 in 0..6 {
         let ns=1000000*i
@@ -55,6 +58,7 @@ fn ready(event:i16,end:u64) needs { Packet,std.os.Libc } fails { std.os.Errno } 
         let n=try { std.os.Libc.poll(mut f,std.ffi.CNfds.from_u64(1),ms)? } catch {
             std.os.Errno { code }=>{ if code==std.os.EINTR || code==std.os.EAGAIN { continue };fail std.os.Errno { code } },
         }
+        if n==0 && end!=0 { continue }
         if n!=1 || (end!=0 && packet_ms(now()?,end)==0) { fail packet_error() }
         return
     }

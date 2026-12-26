@@ -120,9 +120,9 @@ long snd_pcm_writei(void *p,const void *data,unsigned long frames) {
     case 0: return frames;
     case 1: assert(frames==240);return 10;
     case 2: assert(frames==230);return -EPIPE;
-    case 3: assert(prepared==2);return -EAGAIN;
-    case 4: assert(prepared==3 && frames==230);return -ESTRPIPE;
-    default: assert(prepared==4 && frames==230);return frames;
+    case 3: assert(prepared==1);return -EAGAIN;
+    case 4: assert(prepared==2 && frames==230);return -ESTRPIPE;
+    default: assert(prepared==3 && frames==230);return frames;
     }
 }
 int snd_pcm_wait(void *p,int ms) { assert(p==&pcm && ms==10);return -ESTRPIPE; }
@@ -130,7 +130,7 @@ int snd_pcm_state(void *p) { assert(p==&pcm);return state; }
 int snd_pcm_prepare(void *p) { assert(p==&pcm);prepared++;state=2;return 0; }
 int snd_pcm_start(void *p) { assert(p==&pcm && state==2);started++;state=3;return 0; }
 int snd_pcm_delay(void *p,long *n) {
-    assert(p==&pcm && n && state==3 && started==2 && prepared==4);
+    assert(p==&pcm && n && state==3 && started==2 && prepared==3);
     mark('A');return -ESTRPIPE;
 }
 int snd_pcm_drop(void *p) { assert(p==&pcm);return -ESTRPIPE; }

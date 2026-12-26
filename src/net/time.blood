@@ -12,9 +12,9 @@ fn permitted(current:u64,earliest:u64)->bool {
 }
 fn advance(utc:u64,end:u64) needs { Io,Clock } fails { std.os.Errno } {
     // Use the lower bound. Network latency cannot inflate the correction.
-    check(permitted(stamp(0)?,utc))?
     let ts=std.os.Timespec { sec:(utc/1000000000).to_i64(),nsec:(utc%1000000000).to_i64() }
     authorized(end)?
+    check(permitted(stamp(0)?,utc))?
     let _=Clock.set(0,mut ts)?
 }
 const MAX_RTT:u64=2000
@@ -124,6 +124,7 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
     check(n==1952 || apply || monitor)?
     let pin=[0u8;1952]
     for i:u64 in 0..1952 { pin[i]=config[i] }
+    check(!std.crypto.ct_eq(pin,[0u8;1952]))?
     let query=[0u8;40]
     for i:u64 in 0..8 { query[i]=b"RBTIME01"[i] }
     let last=0u64
@@ -160,6 +161,7 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
                 let delta=Adjustment { usec:us };let prior=Adjustment {}
                 authorized(end)?
                 let _=Clock.slew(mut delta,mut prior)?
+                older=0;prev=0
             }
         }
         // The authority sampled between these two local boot timestamps.
@@ -178,6 +180,14 @@ fn counterexample()->u64 {
         let a=x%3-1;let b=(x/3)%3-1;let c=x/9-1
         if agree(a*10000,b*2000,c*3000)!=(if a==b && b==c { a*2000 } else { 0 }) { return 2004+i }
     }
+    for a:i64 in 1..4 { for b:i64 in 1..4 { for c:i64 in 1..4 {
+        let best=3i64
+        for v in [a,b,c] { if v<best { best=v } }
+        if agree(a,b,c)!=best || agree(-a,-b,-c)!= -best { return 2040 }
+    } } }
+    let top=std.u64.MAX
+    if !permitted(top-60000000000,top) || permitted(top-60000000001,top) ||
+        !permitted(top-1,top) || permitted(top,top) { return 2041 }
     // Cross each dead-band, saturation and acceptance boundary in both
     // directions. The oracle uses the distance of the interval from zero.
     let grid=[-60000000001i64,-60000000000i64,-10000001i64,-10000000i64,-9999999i64,

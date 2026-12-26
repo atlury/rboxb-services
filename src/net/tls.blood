@@ -1,6 +1,7 @@
 namespace rb
 // One canonical TLS 1.3 profile. Rebuild the peer's entire flight from
 // the allowed fields and compare it byte-for-byte before deriving traffic keys.
+@derive(Copy)
 struct Route { client:bool,original:u64=0,cid:u64=0,sid:u64=0 }
 struct Epoch { tx:Protection=Protection {},rx:Protection=Protection {} }
 fn retire(mut keys:Epoch) { wipe(mut keys.tx);wipe(mut keys.rx) }

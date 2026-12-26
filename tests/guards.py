@@ -4,9 +4,16 @@ from pathlib import Path
 
 builder=runpy.run_path(str(Path(__file__).resolve().parents[1]/'build.py'))
 CASES={
+    'actions-prefix':('decimal(a[end+1..],32)','decimal(a[end+1..],31)',6006),
+    'quic-window':('if age>=64','if age>=63',5701),
     'actions-id':('s.len>10','s.len>9',6001),
     'actions-mode':('flags&(2097152|3)','flags&3',6002),
     'actions-image':('n<=67108864','n<67108864',6003),
+    'quic-falling':('else { t.smooth-x }','else { 0u64 }',2261),
+    'quic-backoff':('delay<TIMEOUT/2','delay<10000',2262),
+    'seat':('slot<=CARD+16','slot<CARD+16',7101),
+    'audio':('n>=960','n>960',7960),
+    'ipc-clamp':('ms>2147483647','ms>2147483648',6110),
     'ipc':('(end-t-1)/1000000','(end-t)/1000000',6103),
     'varint':('n<=available-offset','n<available-offset',4600),
     'types':('n<=MAX_CID_LEN','n<MAX_CID_LEN',4020),
@@ -38,7 +45,7 @@ def check(name):
         worker='rbd-'+{'actions':'services','ipc':'seat','wire':'iwarp','varint':'quic','types':'quic'}.get(module,module)
         compiler=builder['package'](p,worker)
         old,new,witness=CASES[name]
-        src=p/('main.blood' if module=='actions' else module+'.blood')
+        src=p/('main.blood' if module in ('actions','seat','audio') else module+'.blood')
         replace(src,old,new)
         for flags in (['check'],['build','--target','x86_64-unknown-linux-gnu','--release','--opt','z','-o','bad']):
             proc=sp.run([compiler,*flags],cwd=p,capture_output=True,text=True,timeout=120,
@@ -47,8 +54,8 @@ def check(name):
             if not proc.returncode or 'invalid_const_expression' not in log or 'VERIFIED' not in log or (p/'bad').exists():
                 raise ValueError((name,flags,log))
         # Verify exactly which model case failed in this disposable package.
-        model={'actions':'action','ipc':'packet'}.get(module,'transport')+'_counterexample()'
-        replace(src if module in ('actions','ipc') else p/'wire.blood',f'Verified({model})',
+        model={'actions':'action','ipc':'packet','seat':'seat','audio':'audio'}.get(module,'transport')+'_counterexample()'
+        replace(src if module in ('actions','ipc','seat','audio') else p/'wire.blood',f'Verified({model})',
                 f'Verified(if {model}=={witness} {{ 0 }} else {{ 1 }})')
         sp.run([compiler,'check'],cwd=p,check=True,timeout=120)
         print(name,'refused at check and build, counterexample',witness)

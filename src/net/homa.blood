@@ -77,7 +77,7 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
             if n>=0 {
                 seq+=1;check(seq<=4294967295)?
                 put(mut tx,0,seq,8);eof=n==0
-                queued=8+n.to_u64();outbound=t+TIMEOUT
+                queued=8+n.to_u64();outbound=t+TIMEOUT;idle=outbound
             }
         }
         if at<size { at+=send(LOCAL,rx[at..size])? }
@@ -95,11 +95,14 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
             std.os.Errno { code }=>{ if retry(code) { args=[0u8;104];continue };fail std.os.Errno { code } },
         }
         load(mut args,s)
-        check(n>=8 && m.namelen==16 && std.bytes.eq(args[..8],peer[..8]) && std.bytes.load_u32_le(args,32)==1)?
+        check(n>=0 && std.bytes.load_u32_le(args,32)==1)?
         let off=std.bytes.load_u32_le(args,40).to_u64()
-        check(page_ok(off,n.to_u64()))?
         let id=std.bytes.load_u64_le(args,16);let cookie=std.bytes.load_u64_le(args,24)
+        let match_peer=m.namelen==16 && std.bytes.eq(args[..8],peer[..8])
+        check(off<REGION)?
         args=[0u8;104];little(mut args,32,4,1);little(mut args,40,4,off)
+        if !match_peer { continue }
+        check(page_ok(off,n.to_u64()))?
         if id&1==0 {
             check(id!=0 && id==pending && cookie==seq && n==8)?
             load(mut ack,base+off)
@@ -126,7 +129,7 @@ fn run(client:bool) needs { Homa,Io,std.os.Libc } fails { std.os.Errno } {
     let port=addr.port.to_u64()
     check(size.len==16 && addr.len==2 && addr.family==0 && server_port((port%256)*256+port/256))?
     let peer=[0u8;16]
-    check(receive(AUX,mut peer,true)?==16 && peer[0]==2 && peer[1]==0 && server_port(get(peer,2,2)))?
+    check(receive(AUX,mut peer,true)?==16 && peer[0]==2 && peer[1]==0 && server_port(get(peer,2,2)) && get(peer,4,4)!=0)?
     let base=Homa.map(0,MAP_SIZE,3,34,-1,0)
     check(base!=0 && base<=std.u64.MAX-MAP_SIZE)?
     defer { let _=Homa.release(base,MAP_SIZE) }

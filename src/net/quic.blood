@@ -10,8 +10,26 @@ fn acknowledges(f:Flight,level:u8,pn:u64)->bool {
     for i:u64 in 0..f.count { if f.sent[i]==pn { return true } }
     false
 }
+// Protected retransmissions use fresh numbers. Keep independent receive
+// windows so two packet spaces can both start at zero.
+struct Received { last:u64=0,seen:u64=0 }
+fn fresh(mut w:Received,n:u64)->bool {
+    if n>w.last {
+        let step=n-w.last
+        w.seen=if step>=64 { 0u64 } else { w.seen<<step }
+        w.last=n
+    }
+    let age=w.last-n
+    if age>=64 { return false }
+    let bit=1u64<<age
+    if (w.seen&bit)!=0 { return false }
+    w.seen|=bit
+    true
+}
 struct Channel {
+    handshake_rx:Received=Received {},data_rx:Received=Received {},
     r:Route,first:Epoch=Epoch {},hs:Epoch=Epoch {},app:Epoch=Epoch {},
+    candidate:std.bytes.Bytes,offer:Route,
     hello:std.bytes.Bytes,auth:std.bytes.Bytes,
     validated:bool=false,credit:u64=0,confirmed:bool=false,deadline:u64,
     timer:Timer=Timer {},flight:Flight=Flight {},delivery:u64=0,
@@ -19,13 +37,13 @@ struct Channel {
     offset:u64=0,finished:bool=false,started:bool=false
 }
 fn transmit(mut c:Channel,level:u8,frame:[u8],track:bool) needs { Io } fails { std.os.Errno } {
+    let limited= !c.r.client && !c.validated
+    if limited && c.credit<packet_size(level,frame.len) { return }
     let buf=[0u8;1200]
     let n=0u64;let next=0u64
-    if level==FIRST { n=seal(mut c.first.tx,c.r,level,frame,mut buf)?;next=c.first.tx.number }
+    if level==FIRST { n=seal(mut c.first.tx,if c.r.cid==0 { c.offer } else { c.r },level,frame,mut buf)?;next=c.first.tx.number }
     else if level==HS { n=seal(mut c.hs.tx,c.r,level,frame,mut buf)?;next=c.hs.tx.number }
     else { n=seal(mut c.app.tx,c.r,level,frame,mut buf)?;next=c.app.tx.number }
-    let limited= !c.r.client && !c.validated
-    if limited && c.credit<n { return }
     // A full socket has not consumed a probe, credit or a packet number
     // on the wire. Retry these exact bytes without resealing the packet.
     let end=earlier(c.deadline,c.delivery)
@@ -51,6 +69,47 @@ fn accept_crypto(mut stored:std.bytes.Bytes,at:u64,part:[u8]) fails { std.os.Err
     if at==stored.len() { stored.push_bytes(part) }
     else { check(at+part.len<=stored.len() && std.bytes.eq(stored.view_of()[at..at+part.len],part))? }
 }
+// A provisional route can acknowledge the first fragment without
+// binding the connection to it. Commit only a complete canonical hello.
+fn offer(mut c:Channel,src:u64,dst:u64,data:[u8]) fails { std.os.Errno } {
+    check(data[0]==6)?
+    let pos=1u64
+    let at=var(data,mut pos)?;let n=var(data,mut pos)?
+    check(n>0 && n<=data.len-pos && padding(data[pos+n..]))?
+    let part=data[pos..pos+n]
+    if c.hello.len()!=0 {
+        check(at<=c.hello.len() && n<=c.hello.len()-at &&
+            std.bytes.eq(c.hello.view_of()[at..at+n],part))?
+        return
+    }
+    let route=c.r
+    if route.client { route.sid=src }
+    else { route.cid=src;route.original=dst }
+    let trial=std.bytes.Bytes.new()
+    if at==0 {
+        check(n>=4 && part[0]==(if route.client { 2u8 } else { 1u8 }) && get(part,1,3)<=8188)?
+    } else {
+        check(at==c.candidate.len() && route.cid==c.offer.cid && route.sid==c.offer.sid &&
+              (route.client || dst==c.offer.original || dst==route.sid))?
+        route=c.offer
+        trial.push_bytes(c.candidate.view_of())
+    }
+    accept_crypto(mut trial,at,part)?
+    let total=4+get(trial.view_of(),1,3)
+    check(trial.len()<=total)?
+    if trial.len()==total {
+        let tmp=std.bytes.Bytes.new()
+        let share=[0u8;1184]
+        let width=if route.client { 1088u64 } else { 1184u64 }
+        peer_hello(mut tmp,route,trial.view_of(),mut share[..width])?
+    }
+    if !route.client {
+        let id=[0u8;8];put(mut id,0,route.original,8)
+        initial(mut c.first.tx,id,false)?
+    }
+    if trial.len()==total { c.r=route;c.hello=move trial }
+    else { c.offer=route;c.candidate=move trial }
+}
 fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.Errno } {
     let pos=1u64
     if data[0]==2 {
@@ -59,11 +118,10 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
         if acknowledges(c.flight,level,got) { c.flight.done=true }
         return
     }
-    if data[0]==6 && level!=APP {
+    if data[0]==6 && level==HS {
         let at=var(data,mut pos)?;let n=var(data,mut pos)?
         check(n<=data.len-pos && padding(data[pos+n..]))?
-        if level==FIRST { accept_crypto(mut c.hello,at,data[pos..pos+n])? }
-        else { accept_crypto(mut c.auth,at,data[pos..pos+n])? }
+        accept_crypto(mut c.auth,at,data[pos..pos+n])?
     } else if data[0]==30 && level==APP && c.r.client && data.len==1 { c.confirmed=true }
     else if data[0]==1 && data.len==1 && level==HS { c.validated=true }
     else if (data[0]==14 || data[0]==15) && level==APP {
@@ -105,7 +163,9 @@ fn incoming(mut c:Channel,mut buf:[u8]) needs { Io } fails { std.os.Errno } {
         if dst!=c.r.cid || level!=APP && c.r.sid!=0 && c.r.sid!=src { return }
     } else if c.r.cid==0 {
         if level!=FIRST || dst==0 { return }
-        initial(mut c.first.rx,buf[6..14],true)?
+        let id=[0u8;8]
+        put(mut id,0,if dst==c.r.sid && src==c.offer.cid { c.offer.original } else { dst },8)
+        initial(mut c.first.rx,id,true)?
     } else if (level!=APP && c.r.cid!=src) || (dst!=c.r.sid && !(level==FIRST && dst==c.r.original)) { return }
     let body=std.bytes.Bytes.new()
     let pn=try {
@@ -113,12 +173,25 @@ fn incoming(mut c:Channel,mut buf:[u8]) needs { Io } fails { std.os.Errno } {
         else if level==HS { unseal(c.hs.rx,level,mut buf,mut body)? }
         else { unseal(c.app.rx,level,mut buf,mut body)? }
     } catch { _=>return }
-    if c.r.sid==0 { c.r.sid=src }
-    if c.r.cid==0 { c.r.cid=src;c.r.original=dst;initial(mut c.first.tx,buf[6..14],false)? }
-    if !c.validated {
-        if level!=FIRST { c.validated=true }
-        else { c.credit+=3*buf.len }
+    if body.len()==0 { return }
+    if level==FIRST {
+        let data=body.view_of()
+        if data[0]==2 {
+            // Initial ACKs may retire only a sent packet. They never bind a route.
+            try { process(mut c,level,pn,data)? } catch { _=>return }
+            return
+        }
+        if !(data[0]==1 && c.hello.len()!=0 && padding(data[1..])) {
+            try { offer(mut c,src,dst,data)? } catch { _=>return }
+        }
+        if !c.validated { c.credit+=3*buf.len }
+        ack(mut c,FIRST,pn)?
+        return
     }
+    if level==HS {
+        if !fresh(mut c.handshake_rx,pn) { return }
+    } else if !fresh(mut c.data_rx,pn) { return }
+    c.validated=true
     process(mut c,level,pn,body.view_of())?
 }
 fn step(mut c:Channel,local:i16,until:u64) needs { Io } fails { std.os.Errno } {
@@ -141,17 +214,18 @@ fn step(mut c:Channel,local:i16,until:u64) needs { Io } fails { std.os.Errno } {
 }
 // RFC 9002 sections 5 and 6. Our peer ACKs immediately. Retain a 20 ms
 // scheduler floor and the session deadline. Only sample protected ACKs.
+// Store both estimates in eighths of a millisecond. Round up only when arming a timer.
 struct Timer { smooth:u64=0,variation:u64=0 }
 fn observed(mut t:Timer,ms:u64) {
-    let x=if ms==0 { 1u64 } else if ms>TIMEOUT { TIMEOUT } else { ms }
+    let x=8*(if ms==0 { 1u64 } else if ms>TIMEOUT { TIMEOUT } else { ms })
     if t.smooth==0 { t.smooth=x;t.variation=x/2;return }
     let delta=if x>t.smooth { x-t.smooth } else { t.smooth-x }
-    t.variation=(3*t.variation+delta)/4
-    t.smooth=(7*t.smooth+x)/8
+    t.variation=(3*t.variation+delta+2)/4
+    t.smooth=(7*t.smooth+x+4)/8
 }
 fn probe(t:Timer)->u64 {
     if t.smooth==0 { return 999 }
-    let p=t.smooth+4*t.variation+1
+    let p=(t.smooth+4*t.variation+7)/8+1
     if p<20 { 20 } else if p>TIMEOUT { TIMEOUT } else { p }
 }
 fn backoff(delay:u64)->u64 { if delay<TIMEOUT/2 { delay*2 } else { TIMEOUT } }
@@ -160,6 +234,9 @@ fn reliable(mut c:Channel,level:u8,frame:[u8]) needs { Io } fails { std.os.Errno
     c.flight=Flight { level }
     for attempt:u64 in 0..c.flight.sent.len {
         check(now()?<earlier(c.deadline,c.delivery))?
+        while !c.r.client && !c.validated && c.credit<packet_size(level,frame.len) {
+            step(mut c,0,c.deadline)?
+        }
         transmit(mut c,level,frame,true)?
         let start=now()?;let end=start+delay
         while !c.flight.done && now()?<end { step(mut c,0,end)? }
@@ -174,7 +251,7 @@ fn reliable(mut c:Channel,level:u8,frame:[u8]) needs { Io } fails { std.os.Errno
 fn send_crypto(mut c:Channel,level:u8,data:[u8]) needs { Io } fails { std.os.Errno } {
     let at=0u64
     while at<data.len {
-        let n=if data.len-at>1100 { 1100u64 } else { data.len-at }
+        let n=std.num.min(data.len-at,if level==FIRST { 1149u64 } else { 1100u64 })
         let frame=std.bytes.Bytes.new()
         frame.push_byte(6);vi(mut frame,at)?;vi(mut frame,n)?
         frame.push_bytes(data[at..at+n])
@@ -206,7 +283,14 @@ fn exchange(mut c:Channel,local:DsaKeyPair,pin:[u8;1952]) needs { KeyOS,Io } fai
         initial(mut c.first.tx,id,true)?;initial(mut c.first.rx,id,false)?
         hello(mut tr,c.r,true,random,kp.ek)
         send_crypto(mut c,FIRST,tr.view_of())?
-        while !complete(c.hello.view_of(),2)? { step(mut c,0,c.deadline)? }
+        // RFC 9000 §8.1. Supply fresh credit even if all our CRYPTO
+        // was acknowledged and the server reply was lost.
+        let delay=probe(c.timer)
+        while c.hello.len()==0 {
+            let end=now()?+delay
+            while c.hello.len()==0 && now()?<end { step(mut c,0,end)? }
+            if c.hello.len()==0 { transmit(mut c,FIRST,b"\x01",false)?;delay=backoff(delay) }
+        }
         let ct=[0u8;1088]
         peer_hello(mut tr,c.r,c.hello.view_of(),mut ct)?
         secret=kem_decaps(kp.dk,ct)?
@@ -299,13 +383,17 @@ fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {
     check(a!=0 && b!=0 && a!=b)?
     let r=Route { client }
     if client { r.cid=a;r.original=b } else { r.sid=a }
-    let c=Channel { r,hello:std.bytes.Bytes.new(),auth:std.bytes.Bytes.new(),deadline:now()?+TIMEOUT }
+    let c=Channel { r,offer:r,candidate:std.bytes.Bytes.new(),hello:std.bytes.Bytes.new(),auth:std.bytes.Bytes.new(),deadline:now()?+TIMEOUT }
     defer retire(mut c.first);defer retire(mut c.hs);defer retire(mut c.app)
     exchange(mut c,local,pin)?
     std.mem.volatile_zero(mut local.sk);std.mem.volatile_zero(mut seed);std.mem.volatile_zero(mut keys)
     pump(mut c)?
 }
 fn counterexample()->u64 {
+    let window=Received {}
+    if !fresh(mut window,0) || fresh(mut window,0) || !fresh(mut window,64) { return 5700 }
+    if !fresh(mut window,1) || fresh(mut window,1) || fresh(mut window,0) { return 5701 }
+    if !fresh(mut window,65) || fresh(mut window,64) || fresh(mut window,1) { return 5702 }
     for i:u64 in 0..256 {
         if cid_length(i)!=(i<21) { return 4000+i }
         let width=if i<64 { 1u64 } else if i<128 { 2u64 } else if i<192 { 4u64 } else { 8u64 }
@@ -328,12 +416,21 @@ fn counterexample()->u64 {
     }
     // The send history must cover exactly the probes that can fit in
     // one timeout at the minimum delay. The last wait is clipped by step.
-    let elapsed=0u64;let delay=probe(Timer { smooth:1 })
+    let elapsed=0u64;let delay=probe(Timer { smooth:8 })
     for i:u64 in 0..f.sent.len {
         if elapsed>=TIMEOUT { return 2250+i }
         elapsed+=delay;delay=backoff(delay)
     }
     if elapsed<TIMEOUT || delay>TIMEOUT { return 2260 }
+    let falling=Timer {}
+    observed(mut falling,1000);observed(mut falling,200)
+    if falling.smooth!=8*900 || falling.variation!=8*575 { return 2261 }
+    let rising=Timer {}
+    observed(mut rising,30);observed(mut rising,31)
+    if rising.smooth!=241 { return 2263 }
+    for d in [7499u64,7500u64,7501u64,9000u64,std.u64.MAX] {
+        if backoff(d)!=(if d==7499 { 14998u64 } else { 15000u64 }) { return 2262 }
+    }
     let timer=Timer {}
     if probe(timer)!=999 { return 1102 }
     for ms:u64 in 0..256 {
@@ -344,14 +441,20 @@ fn counterexample()->u64 {
         let t=Timer {}
         observed(mut t,ms)
         let x=if ms<1 { 1u64 } else if ms>=15000 { 15000u64 } else { ms }
-        if t.smooth!=x || t.variation!=x/2 || probe(t)>TIMEOUT { return 1400 }
+        if t.smooth!=8*x || t.variation!=4*x || probe(t)>TIMEOUT { return 1400 }
         observed(mut t,std.u64.MAX)
-        if t.smooth!=(7*x+15000)/8 || t.variation!=(3*(x/2)+15000-x)/4 { return 1401 }
+        if t.smooth!=7*x+15000 || t.variation!=x+30000 { return 1401 }
     }
     // Four-octet packet number, authentication tag, largest offset,
     // length and frame type all fit the minimum QUIC datagram budget.
-    for n:u64 in 0..1101 {
-        if n+46+1+1+4+2>1200 || n+46+1+2+2>1200 { return n+1 }
+    for n:u64 in 0..1150 {
+        let ok=try {
+            let len=varint_len(n)?
+            let first=n+46+1+varint_len(8192)?+len
+            let app=n+29+2+varint_len(268435456)?+len
+            first<=1200 && app<=1200
+        } catch { _=>false }
+        if !ok { return n+1 }
     }
     0
 }

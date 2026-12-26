@@ -3,6 +3,31 @@ import os, runpy, select, socket, sys, time
 from pathlib import Path
 
 
+def setup_loss(net):
+    left, x = net['udp']()
+    y, right = net['udp']()
+    pins = net['pins'](net['provision']())
+    with left, x, y, right, net['pair']('quic', (left, right), pins) as (a, b, workers):
+        a.sendall(b'after loss')
+        end = time.monotonic()+14
+        initials = 0
+        while True:
+            ready, _, _ = select.select([x, y, b], [], [], max(0, end-time.monotonic()))
+            assert ready and time.monotonic() < end, (initials, [p.poll() for p in workers])
+            if b in ready:
+                assert b.recv(10, socket.MSG_WAITALL) == b'after loss'
+                assert initials >= 6
+                break
+            for src in ready:
+                packet = src.recv(2048)
+                if src is y and packet[0] & 0xf0 == 0xc0:
+                    initials += 1
+                    if 3 <= initials <= 5:
+                        continue
+                (y if src is x else x).send(packet)
+    print('quic setup recovers after losing three consecutive server Initials')
+
+
 def delivery(net):
     left, x = net['udp']()
     y, right = net['udp']()
@@ -60,4 +85,6 @@ def delivery(net):
 if __name__=='__main__':
     if not __debug__ or len(sys.argv)!=2 or os.geteuid()==0:
         raise SystemExit('run python3 -IBu tests/quic_test.py BIN as an ordinary user')
-    delivery(runpy.run_path(str(Path(__file__).with_name('net_test.py'))))
+    net = runpy.run_path(str(Path(__file__).with_name('net_test.py')))
+    setup_loss(net)
+    delivery(net)

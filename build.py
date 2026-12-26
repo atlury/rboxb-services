@@ -60,7 +60,7 @@ def package(p,name,arm=False,cli=CLI):
     compiler=toolchain()
     if name in NETWORK:
         namespace="rb"
-        symbols='"prctl","geteuid","clock_gettime","poll","recv","send","shutdown","getentropy"'
+        symbols='"prctl","getuid","geteuid","close_range","clock_gettime","poll","recv","send","shutdown","getentropy"'
         caps='.Env'
         modules=[name[4:]]
         extra=""
@@ -81,14 +81,15 @@ def package(p,name,arm=False,cli=CLI):
             shutil.copyfile(Path(__file__).parent/f"src/net/{module}.blood",p/f"{module}.blood")
     elif name=="rbd-audio":
         namespace="rb"
-        symbols=PCM+',"prctl","geteuid"'
+        symbols=PCM+',"prctl","getuid","geteuid","close_range","memchr"'
+        arch,exe,at=(0xc00000b7,221,281) if arm else (0xc000003e,59,322)
+        (p/"arch.blood").write_text(f"namespace rb\nconst AUDIT:u64={arch}\nconst EXEC:u64={exe}\nconst EXEC_AT:u64={at}\n")
         caps='.Env,.Stdio'
         shutil.copyfile(Path(__file__).parent/"src/pcm.blood",p/"pcm.blood")
     elif name=="rbd-seat":
         namespace="seat"
         symbols='"getuid","geteuid","prctl","close_range","dup3","fexecve","getentropy"'
         caps='.Env,.Fs'
-        (p/"flags.blood").write_text(f"namespace seat\nconst NOFOLLOW:i32={32768 if arm else 131072}\n")
     elif name=="rbd-services":
         namespace="actions"
         symbols='"getuid","geteuid","prctl","close_range","fcntl"'

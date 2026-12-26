@@ -8,7 +8,28 @@ const CLOCK:u8=2
 const RESET:u8=3
 extern service Device {
     fn control(op:i32,...a:u64,b:u64,c:u64,d:u64)->i32 fails { std.os.Errno } = "prctl"
+    fn address(@ptr b:[u8],first:i32,n:u64)->u64 = "memchr"
+    fn real()->u32 = "getuid"
+    fn close_range(first:u32,last:u32,flags:u32)->i32 fails { std.os.Errno } = "close_range"
     fn uid()->u32 = "geteuid"
+}
+// Linux LP64 sock_filter and sock_fprog. Reject other syscall ABIs,
+// then remove both launch operations after the trusted loader finishes.
+fn no_exec() needs { Device } fails { std.os.Errno } {
+    let ins=[0u8;64]
+    // LD arch, JEQ arch else deny, LD number, clear x32 tag, JEQ execve
+    // or execveat to deny, RET allow, RET EPERM. The kernel copies the
+    // instructions synchronously while both local buffers remain live.
+    let ops=[0x20u64,0x05000015u64,0x20u64,0x54u64,0x020015u64,0x010015u64,6u64,6u64]
+    let args=[4u64,AUDIT,0u64,0x3fffffffu64,EXEC,EXEC_AT,0x7fff0000u64,0x00050001u64]
+    for i:u64 in 0..8 { for j:u64 in 0..4 {
+        ins[8*i+j]=((ops[i]>>(8*j))&255).to_u8()
+        ins[8*i+4+j]=((args[i]>>(8*j))&255).to_u8()
+    } }
+    let prog=[0u8;16];prog[0]=8
+    let code=Device.address(ins,32,1)
+    for j:u64 in 0..8 { prog[8+j]=((code>>(8*j))&255).to_u8() }
+    let _=Device.control(22,2,Device.address(prog,8,1),0,0)?
 }
 struct Sink { audio:Handle=Handle {},silent:bool,local:bool,route:u8=4 }
 fn sink_name(out:Sink)->[u8] {
@@ -20,15 +41,17 @@ fn pcm_size(n:u64)->bool { n>=960 && n<=LIMIT && n%4==0 }
 fn session(silent:bool,local:bool) needs { Pcm,Packet,Device,std.os.Libc } fails { std.os.Errno } {
     let _=Device.control(38,1,0,0,0)?
     let _=Device.control(4,0,0,0,0)?
+    let _=Device.close_range(4,4294967295,0)?
+    no_exec()?
     channel(3)?
     let out=Sink { silent,local }
     defer finish_audio(out)
-    let sent=0u64;let started=false
+    let sent=0u64;let heard=0u64;let started=false
     let bytes=[0u8;19200]
     loop {
         // An idle seat may sleep indefinitely. Do not retain a live hardware
         // stream after the clock consumer stops communicating.
-        let end=if sent>0 || (local && out.audio.ptr!=0) { now()?+5000000000 } else { 0u64 }
+        let end=if sent>0 || out.audio.ptr!=0 { now()?+5000000000 } else { 0u64 }
         let n=incoming(mut bytes,end)?
         if n==0 { return }
         let reply=0u64
@@ -45,12 +68,11 @@ fn session(silent:bool,local:bool) needs { Pcm,Packet,Device,std.os.Libc } fails
             schedule(out,bytes[..n],started)?
             sent+=count
         } else if n==1 && bytes[0]==RESET && (sent!=0 || local) {
-            if out.audio.ptr!=0 { stop(out)? }
-            sent=0;started=false
-            if local { finish_audio(out);out.audio=Handle {} }
+            if out.audio.ptr!=0 { let _=Pcm.drop(out.audio.ptr);finish_audio(out);out.audio=Handle {} }
+            sent=0;heard=0;started=false
         } else if n==1 && sent!=0 {
             if bytes[0]==START && !started { play(out)?;started=true }
-            else if bytes[0]==CLOCK && started { reply=elapsed(out,sent)? }
+            else if bytes[0]==CLOCK && started { let sample=elapsed(out,sent)?;if sample>heard { heard=sample };reply=heard }
             else { fail bad() }
         } else { fail bad() }
         let ack=[0u8;4]
@@ -58,7 +80,16 @@ fn session(silent:bool,local:bool) needs { Pcm,Packet,Device,std.os.Libc } fails
         outgoing(ack,now()?+5000000000)?
     }
 }
+fn audio_counterexample()->u64 {
+    for n:u64 in 0..19202 {
+        if pcm_size(n)!=(n/4>=240 && n/4<=4800 && (n/4)*4==n) { return 7000+n }
+    }
+    0
+}
+type AudioVerified=u64 where self==0
+const AUDIO_VERIFIED:AudioVerified=AudioVerified(audio_counterexample())
 pub fn main()->u8 needs { std.sys.Env,std.os.Libc } {
+    let _=AUDIO_VERIFIED
     let args=std.os.args_bytes()
     if args.len()!=1 { return 2 }
     let mode=args[0].view_of()
@@ -67,7 +98,7 @@ pub fn main()->u8 needs { std.sys.Env,std.os.Libc } {
     let local=std.bytes.eq(mode,b"local")
     if !local && !silent && !std.bytes.eq(mode,b"hdmi") { return 2 }
     provide { Device,Pcm,Packet } {
-        if Device.uid()==0 { return 1 }
+        if Device.uid()==0 || Device.real()!=Device.uid() { return 1 }
         try { session(silent,local)?;0u8 } catch { _=>1u8 }
     }
 }

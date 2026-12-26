@@ -21,15 +21,20 @@ fn decimal(s:[u8],max:u64) -> bool {
     for c in s { if !digit(c) { return false };n=n*10+(c-48).to_u64() }
     n<=max
 }
-fn address(a:str,prefix:bool) -> bool {
-    let pair=std.text.split(a,"/")
-    if prefix {
-        if pair.len()!=2 || !decimal(pair[1],32) { return false }
-    } else if pair.len()!=1 { return false }
-    let parts=std.text.split(pair[0],".")
-    if parts.len()!=4 { return false }
-    for p in parts { if !decimal(p,255) { return false } }
-    true
+fn address(a:[u8],prefix:bool) -> bool {
+    let at=0u64
+    for i:u64 in 0..4 {
+        let sep=if i==3 { 47u8 } else { 46u8 }
+        let end=std.bytes.find_byte(a,at,a.len,sep)
+        if !decimal(a[at..end],255) { return false }
+        if i==3 {
+            if !prefix { return end==a.len }
+            return end<a.len && decimal(a[end+1..],32)
+        }
+        if end==a.len { return false }
+        at=end+1
+    }
+    false
 }
 fn identity(w:[u8],radio:bool) -> bool {
     if w.len!=(if radio { 17u64 } else { 36u64 }) { return false }
@@ -121,7 +126,7 @@ fn execute(cmd:std.sys.Command,op:str) -> str needs { std.sys.Process } {
     if result.truncated || result.timed_out { return "Error  Response limit or deadline. Recheck state." }
     let changes=op=="audit" && (result.status is std.sys.Exit.Code { code:1 }) && result.stdout.len()!=0
     if !changes && !(result.status is std.sys.Exit.Code { code:0 }) {
-        if std.text.from_utf8_lossy(result.stderr.view_of()).contains("transaction live") {
+        if op=="apply" && std.text.from_utf8_lossy(result.stderr.view_of()).starts_with("zpk: transaction live, parent sync failed (errno ") {
             return "Error  Change is live. Directory sync failed. Inspect before retrying."
         }
         if op=="apply" { return "Error  Approval failed. Check installed files and review again." }
@@ -182,6 +187,15 @@ fn image_size(n:i64)->bool { n>=0 && n<=67108864 }
 // O_PATH descriptors have zero access mode bits too, but do not grant read access.
 fn read_only(flags:i32)->bool { flags&(2097152|3)==0 }
 fn action_counterexample()->u64 {
+    for b:u64 in 0..256 {
+        if hex(b.to_u8())!=((48<=b && b<=57) || (65<=b && b<=70) || (97<=b && b<=102)) { return 6004 }
+    }
+    if !address(b"0.0.0.0/0",true) || !address(b"255.1.2.3/32",true) || address(b"1.2.3.4/33",true) ||
+        address(b"1.2.3",false) || address(b"1.2.3.4/1",false) || address(b"1.2.3.256",false) ||
+        address(b"1.2.3.4",true) || !address(b"1.2.3.4",false) { return 6006 }
+    if !decimal(b"0",0) || decimal(b"",1) || decimal(b"1a",99) || decimal(b"000",1) ||
+        !identity(b"11:22:33:44:55:FF",true) || identity(b"11:22:33:44:55:xF",true) ||
+        printer(b"-d") || !printer(b"Office_2") { return 6005 }
     if !decimal(b"2147483647",2147483647) || decimal(b"2147483648",2147483647) ||
         decimal(b"012",255) || decimal(b"256",255) || !decimal(b"255",255) { return 6001 }
     for mode:i32 in 0..4 {
@@ -330,6 +344,7 @@ fn serve(role:str) needs { Packet,Port,std.os.Libc,std.sys.Process } fails { std
         let reply=if req=="sample" && !clock { "Error  Local time provider unavailable." }
             else if (req=="seal" || req=="unseal" || req=="sealpack" || req=="openpack") && !files { "Error  Private files disabled." }
             else { dispatch(role,req,mut pending) }
+        if reply.starts_with("Error  ") { pending="".clone() }
         if reply.len==0 || reply.len>CAP { fail invalid() }
         outgoing(reply,now()?+5000000000)?
     }

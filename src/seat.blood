@@ -1,4 +1,5 @@
 namespace seat
+const O_NOCTTY:i32=256
 // Physical grants are fixed. Managed input starts suspended, with a private
 // controller on 4 and a pinned input directory on 9. Both use trusted FD 3.
 extern service Seat {
@@ -21,7 +22,7 @@ fn expected(slot:i32) -> u64 {
 }
 fn grant(path:[u8],slot:i32) needs { Seat,std.os.Libc } fails { std.os.Errno } {
     let flags=if slot==CARD { std.os.O_RDWR } else { std.os.O_RDONLY|std.os.O_NONBLOCK }
-    let fd=std.os.open_bytes(path,flags|NOFOLLOW|std.os.O_CLOEXEC,0)?
+    let fd=std.os.open_bytes(path,flags|std.os.o_nofollow()|std.os.O_CLOEXEC|O_NOCTTY,0)?
     defer std.os.close(move fd)?
     let st=fd.fstat()?
     if std.sys.stat_mode(st)&61440!=8192 || expected(slot)==0 || std.sys.stat_rdev(st)!=expected(slot) { fail invalid() }
@@ -40,13 +41,27 @@ fn request(op:u8) needs { Packet,Seat,std.os.Libc } fails { std.os.Errno } {
     let _=Seat.entropy(mut packet)?
     packet[0]=op
     let end=now()?+3000000000
+    // A pending reply belongs to a previous controller. Discard it
+    // under the same deadline before issuing another operation.
+    loop {
+        let pending=std.os.poll_batch(3,std.os.POLLIN)
+        if now()?>=end { fail invalid() }
+        let n=try { std.os.Libc.poll(mut pending,std.ffi.CNfds.from_u64(1),0)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR || code==std.os.EAGAIN { continue };fail std.os.Errno { code } },
+        }
+        if n==0 { break }
+        if incoming(mut reply,end)?!=9 { fail invalid() }
+    }
     outgoing(packet,end)?
-    if incoming(mut reply,end)?!=9 || !std.bytes.eq(reply,packet) { fail invalid() }
+    loop {
+        if incoming(mut reply,end)?!=9 { fail invalid() }
+        if std.bytes.eq(reply,packet) { return }
+    }
 }
 fn manage() needs { Seat,std.os.Libc } fails { std.os.Errno } {
     channel(4)?
     let _=std.os.Libc.fcntl(4,2,0)?
-    let dir=std.os.open_bytes(b"/dev/input",2097152|std.os.o_directory()|NOFOLLOW|std.os.O_CLOEXEC,0)?
+    let dir=std.os.open_bytes(b"/dev/input",std.os.O_RDONLY|std.os.o_directory()|std.os.o_nofollow()|std.os.O_CLOEXEC,0)?
     defer std.os.close(move dir)?
     let st=dir.fstat()?
     if std.sys.stat_mode(st)&61440!=16384 || std.sys.stat_uid(st)!=0 || std.sys.stat_mode(st)&18!=0 { fail invalid() }
@@ -62,6 +77,7 @@ fn launch(managed:bool,op:u8) needs { Packet,Seat,std.os.Libc,std.mem.Arena } fa
     for fd:i32 in 0..4 { let _=std.os.Libc.fstat(fd,mut st)? }
     if std.sys.stat_meta(st).kind!=.File || std.sys.stat_uid(st)!=0 || std.sys.stat_nlink(st)!=1 ||
         std.sys.stat_mode(st)&3090!=0 || std.sys.stat_mode(st)&73==0 { fail invalid() }
+    if std.os.Libc.fcntl(3,3,0)?&(2097152|3)!=0 { fail invalid() }
     let _=std.os.Libc.fcntl(3,2,1)?
     if managed { manage()? }
     grant(b"/dev/dri/card0",CARD)?
@@ -83,7 +99,20 @@ fn launch(managed:bool,op:u8) needs { Packet,Seat,std.os.Libc,std.mem.Arena } fa
     }
     fail invalid()
 }
+fn seat_counterexample()->u64 {
+    for i:i32 in 0..32 {
+        let n=expected(i)
+        if i==10 { if n!=57856 { return 7100 } }
+        else if i>=11 && i<=26 { if n!=3392+(i-11).to_u64() { return 7101 } }
+        else if n!=0 { return 7102 }
+    }
+    if command(b"release")!=82 || command(b"suspend")!=83 || command(b"activate")!=65 || command(b"")!=0 { return 7103 }
+    0
+}
+type SeatVerified=u64 where self==0
+const SEAT_VERIFIED:SeatVerified=SeatVerified(seat_counterexample())
 pub fn main() -> u8 needs { std.os.Libc,std.sys.Env } {
+    let _=SEAT_VERIFIED
     let args=std.os.args_bytes()
     if args.len()!=1 { return 2 }
     if std.bytes.eq(args[0].view_of(),b"--help") { return 0 }

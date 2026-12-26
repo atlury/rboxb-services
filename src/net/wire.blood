@@ -11,6 +11,8 @@ extern service KeyOS {
 }
 extern service Io {
     fn control(op:i32,...a:u64,b:u64,c:u64,d:u64)->i32 fails { std.os.Errno } = "prctl"
+    fn real()->u32 = "getuid"
+    fn close_range(first:u32,last:u32,flags:u32)->i32 fails { std.os.Errno } = "close_range"
     fn user()->u32 = "geteuid"
     fn time(clock:i32,mut ts:std.os.Timespec)->i32 fails { std.os.Errno } = "clock_gettime"
     fn poll(mut items:Interests,count:u64,ms:i32)->i32 fails { std.os.Errno } = "poll"
@@ -52,12 +54,14 @@ fn wait(a:i16,b:i16,c:i16,until:u64) needs { Io } fails { std.os.Errno } {
     check((items.local.ready|items.net.ready|items.aux.ready)&32==0)?
 }
 fn receive(fd:i32,mut buf:[u8],packet:bool)->i64 needs { Io } fails { std.os.Errno } {
-    let n=try { Io.receive(fd,mut buf,if packet { DONTWAIT|TRUNC } else { DONTWAIT })? } catch {
-        std.os.Errno { code }=>{ if retry(code) { return -1 };fail std.os.Errno { code } },
+    loop {
+        let n=try { Io.receive(fd,mut buf,if packet { DONTWAIT|TRUNC } else { DONTWAIT })? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR { continue };if code==std.os.EAGAIN { return -1 };fail std.os.Errno { code } },
+        }
+        if packet && n>buf.len.to_i64() { return -1 }
+        check(n>=0 && n.to_u64()<=buf.len)?
+        return n
     }
-    if packet && n>buf.len.to_i64() { return -1 }
-    check(n>=0 && n.to_u64()<=buf.len)?
-    n
 }
 fn send(fd:i32,data:[u8])->u64 needs { Io } fails { std.os.Errno } {
     let n=try { Io.send(fd,data,DONTWAIT|NOSIGNAL)? } catch {
@@ -74,6 +78,13 @@ fn option(fd:i32,key:i32)->u32 needs { std.os.Libc } fails { std.os.Errno } {
     std.os.SockValue.load_u32_le(value,0)
 }
 fn socket(fd:i32,kind:u32,protocol:u32) needs { std.os.Libc } fails { std.os.Errno } {
+    // Homa routes individual RPCs. Stream, UDP and local sockets are connected.
+    if protocol!=146 {
+        let addr=std.os.SockAddrIn { len:0,family:0,port:0,addr:0,zero:[0u8;120] }
+        let size=std.os.SockLen { len:128 }
+        let _=std.os.Libc.getpeername(fd,mut addr,mut size)?
+        check(size.len>=2 && size.len<=128)?
+    }
     let family=option(fd,39)? // SO_DOMAIN
     check(if fd==LOCAL { family==1 } else { family==2 || family==10 })?
     check(option(fd,3)?==kind && option(fd,38)?==protocol)? // SO_TYPE, SO_PROTOCOL
@@ -121,10 +132,11 @@ pub fn main()->u8 needs { std.os.Libc,std.sys.Env } {
     let client=std.bytes.eq(mode,b"client")
     if !client && !std.bytes.eq(mode,b"server") { return 2 }
     provide { Io,KeyOS } {
-        if Io.user()==0 { return 1 }
+        if Io.user()==0 || Io.real()!=Io.user() { return 1 }
         try {
             let _=Io.control(38,1,0,0,0)? // PR_SET_NO_NEW_PRIVS
             let _=Io.control(4,0,0,0,0)? // PR_SET_DUMPABLE
+            let _=Io.close_range(6,4294967295,0)?
             socket(LOCAL,1,0)?
             run(client)?
             0u8

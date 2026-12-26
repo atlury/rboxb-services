@@ -79,7 +79,7 @@ fn control(mut tx:Flow,mut rx:Flow,p:[u8],repair:bool)->bool {
     if (p.len!=52 && p.len!=68) || get(p,0,4)!=0x80c90001 || get(p,8,4)!=0x81ca0004 ||
         get(p,16,2)!=264 || get(p,26,2)!=0 || get(p,28,4)!=0x80cc0005 || get(p,36,4)!=0x52424431 { return false }
     let id=get(p,4,4)
-    if id==0 || id&1!=0 || (rx.id!=0 && rx.id!=id) || get(p,12,4)!=id || get(p,32,4)!=id { return false }
+    if id==0 || id&1!=0 || (id&2)==(tx.id&2) || (rx.id!=0 && rx.id!=id) || get(p,12,4)!=id || get(p,32,4)!=id { return false }
     let sent=get(p,40,4);let ack=get(p,48,4)
     let target=get(p,44,4)
     if !announced(rx.first,rx.terminal,sent) || ack>tx.next ||
@@ -130,7 +130,7 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
             if valid && ctrl==68 && t>=repair_at { repair_at=t+NACK }
         }
         let packet=receive(NET,mut p,true)?
-        if packet>0 { let _=incoming(mut rx,p[..packet.to_u64()]) }
+        if packet>=16 && (get(p,8,4)&2)!=(id&2) { let _=incoming(mut rx,p[..packet.to_u64()]) }
         let len=rx.slots[idx].len
         if !rx.fin && len!=0 {
             if len==16 { rx.fin=true;let _=Io.finish(LOCAL,1)? }
@@ -167,7 +167,8 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
             queued=false;tx.next+=1
             if tx.fin || tx.next-tx.first==WINDOW { report_at=t }
         }
-        if delivered!=rx.first || credited!=tx.first { idle=t+TIMEOUT }
+        if delivered!=rx.first || credited!=tx.first || (inbound==0 && rx.first<rx.next) ||
+           (outbound==0 && (queued || tx.first<tx.next)) { idle=t+TIMEOUT }
         inbound=pending(inbound,rx.first<rx.next,delivered!=rx.first,t)
         outbound=pending(outbound,queued || tx.first<tx.next,credited!=tx.first,t)
         if t>=report_at {
@@ -181,7 +182,7 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
 fn run(client:bool) needs { KeyOS,Io,std.os.Libc } fails { std.os.Errno } {
     socket(NET,2,17)?;socket(AUX,2,17)?
     let seed=[0u8;4]
-    let _=KeyOS.random(mut seed)?
+    loop { let _=KeyOS.random(mut seed)?;if get(seed,0,4)>3 { break } }
     let id=(get(seed,0,4)&4294967292)+(if client { 2u64 } else { 0u64 })
     check(id!=0)?
     pump(id)?
