@@ -33,6 +33,12 @@ fn session(silent:bool) needs { Pcm,Device,std.os.Libc } fails { std.os.Errno } 
     let sent=0u64;let started=false
     let bytes=[0u8;19200]
     loop {
+        // An idle seat may sleep indefinitely. Do not retain a live hardware
+        // stream after the clock consumer stops communicating.
+        if sent>0 {
+            let wait=std.os.poll_batch(3,std.os.POLLIN)
+            if std.os.Libc.poll(mut wait,std.ffi.CNfds.from_u64(1),5000)?!=1 { fail bad() }
+        }
         let n=try { Device.receive(3,mut bytes,32)? } catch {
             std.os.Errno { code }=>{ if code==std.os.EINTR { continue };fail std.os.Errno { code } },
         }
@@ -47,7 +53,7 @@ fn session(silent:bool) needs { Pcm,Device,std.os.Libc } fails { std.os.Errno } 
         } else if n==1 && sent!=0 {
             if bytes[0]==START && !started { play(out)?;started=true }
             else if bytes[0]==CLOCK && started { reply=elapsed(out,sent)? }
-            else if bytes[0]==RESET { stop(out);sent=0;started=false }
+            else if bytes[0]==RESET { stop(out)?;sent=0;started=false }
             else { fail bad() }
         } else { fail bad() }
         let ack=[0u8;4]

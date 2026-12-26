@@ -26,7 +26,8 @@ fn schedule(mut out:Sink,pcm:[u8]) needs { Pcm,Device } fails { std.os.Errno } {
     let at=0u64
     let end=now()+250000000
     while at<pcm.len {
-        if now()==0 || now()>=end { fail bad() }
+        let current=now()
+        if current==0 || current>=end { fail bad() }
         let n=Pcm.write(out.audio.ptr,pcm[at..],(pcm.len-at)/4)
         if n== -std.os.EINTR.to_i64() && now()<end { continue }
         if n== -std.os.EAGAIN.to_i64() && now()<end {
@@ -42,9 +43,9 @@ fn play(out:Sink) needs { Pcm } fails { std.os.Errno } {
     if state==3 { return } // Already running after an automatic start.
     if state!=2 || Pcm.start(out.audio.ptr)<0 { fail bad() }
 }
-fn stop(out:Sink) needs { Pcm } {
-    let _=Pcm.drop(out.audio.ptr)
-    let _=Pcm.prepare(out.audio.ptr)
+fn stop(out:Sink) needs { Pcm } fails { std.os.Errno } {
+    let rc=Pcm.drop(out.audio.ptr)
+    if (rc<0 && rc!= -std.os.EPIPE) || Pcm.prepare(out.audio.ptr)<0 { fail bad() }
 }
 fn elapsed(out:Sink,sent:u64)->u64 needs { Pcm } fails { std.os.Errno } {
     let delay=Delay {}

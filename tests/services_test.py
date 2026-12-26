@@ -150,14 +150,21 @@ def storage(call):
 def session(mode):
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
-        for folder in ("updates","devices","drives","notes"):
+        for folder in ("updates","devices","drives","notes","archives"):
             Path(folder).mkdir(0o700)
         if mode=="--headless":
             os.chdir("updates")
             setup()
             os.chdir(tmp)
+            os.chdir("archives")
+            Path("Source").mkdir()
+            Path("Source/data").write_bytes(b"archive")
+            Path("Message").write_bytes(b"private")
+            for args in [("keygen","File.key"),("public","File.key","Peer.pub")]:
+                sp.run([base/"rboxb/rb-seal",*args],check=True,timeout=10)
+            os.chdir(tmp)
         value=Path("updates/tree/value")
-        with sp.Popen([base/"rbd-session",mode],env=dict(os.environ,HOME=tmp,RBD_SERVICES="1"),
+        with sp.Popen([base/"rbd-session",mode],env=dict(os.environ,HOME=tmp,RBD_SERVICES="1",RBD_FILE_KEYS="1"),
                       stdin=sp.PIPE,stdout=sp.PIPE,text=True) as child:
             def send(s):
                 print(s,file=child.stdin,flush=True)
@@ -206,8 +213,25 @@ def session(mode):
                     assert value.read_text()=="1"
                 else:
                     assert not controls()[1]["Check"]["enabled"]
+                open_app("Expander",18)
+                click("Archives")
+                if mode=="--headless":
+                    for pack,unpack,ext,result,want in [
+                            ("Pack tar","Open tar","tar","FromTar/Source/data",b"archive"),
+                            ("Pack ZIP","Open ZIP","zip","FromZip/Source/data",b"archive"),
+                            ("Seal file","Open file","rbs","Received",b"private")]:
+                        click(pack)
+                        click("Confirm",True)
+                        Path("archives/Outbox."+ext).rename("archives/Inbox."+ext)
+                        click(unpack)
+                        click("Confirm",True)
+                        assert Path("archives",result).read_bytes()==want
+                else:
+                    nodes=controls()[1]
+                    assert not nodes["Pack ZIP"]["enabled"] and "Seal file" not in nodes
                 open_app("Preferences",11)
                 click("Devices")
+                assert controls()[1]["Local time"]["enabled"]==(mode=="--headless")
                 for name,query in [("Network","Profiles"),("Bluetooth","Discover"),("USB","List"),("Print and scan","Printers")]:
                     click(name)
                     assert controls()[1][query]["enabled"]==(mode=="--headless")
