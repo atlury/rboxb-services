@@ -13,7 +13,7 @@ docker run --pull=never --rm --network=none --read-only --cap-drop=ALL --securit
     -e HOME=/tmp -v rbd-linux-blood:/cache:ro -v "$root:/work:ro" "$@" --entrypoint /bin/sh "$image" -ec '
     # build.py verifies the binary and full standard store before invoking Blood.
     compiler=/cache/blood-e68d4a12fc598949a414bc51624950a70c409520
-    export BLOOD_CACHE_DIR=/tmp/cache
+    export BLOOD_CACHE_DIR=/tmp/cache BLOOD_JOBS=1
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
     export PATH="$compiler:$PATH" BLOOD_STD_STORE="$compiler/std-store"
     cd /tmp
