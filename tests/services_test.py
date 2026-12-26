@@ -41,7 +41,7 @@ def worker(role,check):
         if not pid:
             try:
                 os.dup2(b.fileno(),3)
-                names={"updates":["zpk"],"devices":["ntpdig"],"archives":["tar","zip","unzip"]}.get(role,[])
+                names={"updates":["zpk"],"devices":["ntpdig"],"archives":["tar","zip","unzip","rb-seal"]}.get(role,[])
                 for number,name in enumerate(names,4):
                     fd=os.open(base/"rboxb"/name,os.O_RDONLY)
                     os.dup2(fd,number)
@@ -99,6 +99,19 @@ def archives(call):
         assert call(unpack).startswith("Error")
         assert f.read_bytes()==payload
     print("Tar and ZIP round trips, ordinary permissions and exclusive publication passed")
+    assert call("seal").startswith("Error")
+    for args in [("keygen","File.key"),("public","File.key","Peer.pub")]:
+        sp.run([base/"rboxb/rb-seal",*args],check=True,timeout=10)
+    Path("Message").write_bytes(payload)
+    assert call("seal")=="OK"
+    Path("Outbox.rbs").rename("Inbox.rbs")
+    data=Path("Inbox.rbs").read_bytes()
+    Path("Inbox.rbs").write_bytes(data[:-1])
+    assert call("unseal").startswith("Error") and not Path("Received").exists()
+    Path("Inbox.rbs").write_bytes(data)
+    assert call("unseal")=="OK" and Path("Received").read_bytes()==payload
+    assert call("unseal").startswith("Error")
+    print("Pinned file applet round trip and truncated signature refusal passed")
 
 def clock(call):
     assert call("sample nowhere").startswith("Error")

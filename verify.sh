@@ -1,5 +1,5 @@
 #!/bin/sh
-# Offline x86 Linux. Optional applet tree contains zpk, tar, zip, unzip and ntpdig.
+# Offline x86 Linux. Optional applet tree contains zpk, tar, zip, unzip, rb-seal and ntpdig.
 set -eu
 root=$(cd "$(dirname "$0")" && pwd -P)
 image=sha256:cc082a4f361a2860c78b194f7fa186546e3d09e1988b8711f970425793a1c4ed
@@ -20,7 +20,7 @@ docker run --rm --network=none --read-only --cap-drop=ALL --security-opt no-new-
     set -- storage
     if test -d /tools; then
         mkdir rboxb
-        for f in zpk tar zip unzip ntpdig; do cp /tools/$f rboxb/; done
+        for f in zpk tar zip unzip ntpdig rb-seal; do cp /tools/$f rboxb/; done
         chmod 700 rboxb/*
         set -- "$@" archives clock packages
     fi

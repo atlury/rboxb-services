@@ -10,10 +10,12 @@ An ordinary local user starts one worker on a private Unix sequenced-packet sock
 |---|---|---|
 | devices | Existing OS account permissions, optional ntpdig on fd 4 | NetworkManager profiles, Bluetooth, USBGuard, printer queues, Print.pdf, Scan.png and a loopback clock observation |
 | drives | Existing account and device policy | Enumerate volumes, ask UDisks to mount or unmount by UUID, build Volume.img or repair to a new Repaired.img |
-| archives | tar, zip and unzip on fds 4 through 6 | Pack Source into Outbox.tar or Outbox.zip. Extract Inbox.tar or Inbox.zip to new FromTar or FromZip directories. |
+| archives | tar, zip and unzip on fds 4 through 6. Optional rb-seal on 7 | Pack Source into Outbox.tar or Outbox.zip. Extract Inbox.tar or Inbox.zip to new FromTar or FromZip directories. |
 | updates | zpk on fd 4, preprovisioned local trust and repository | Review, apply a matching plan once, audit and roll back a private tree |
 
 Install the tools independently, under root-owned directories. The desktop pins executable descriptors before dropping them into each worker. An optional provider can be missing. A missing response after submission calls for inspecting the actual state before retrying. The worker has the permissions of its user. Its interface limits what a window can request, while OS policy still controls each provider.
+
+File encryption requires a separate launcher grant. The worker can ask the [experimental file applet](https://github.com/atlury/rboxb/blob/main/linux/SEAL.md) to sign and encrypt Message to Outbox.rbs, or verify and decrypt Inbox.rbs to Received. Only the pre-provisioned File.key and Peer.pub are used. Never place these keys under Source. The desktop disables this grant by default. No key bytes cross the GUI protocol.
 
 Signed updates use the existing ML-DSA-65 verifier. Signing and distribution of trust material stay outside the worker. Local IPC uses inherited descriptors. The only time query goes to a local [NTP](https://www.rfc-editor.org/rfc/rfc5905.html) responder, is marked unauthenticated and cannot set the clock. Provision trusted time independently. System Wi-Fi and Bluetooth retain their own link security. These workers do not open a remote management listener or replace the running OS.
 
@@ -24,7 +26,7 @@ Use Blood with the matching standard library and Linux linker. Run from the repo
     python3 -IB build.py bin
     sh verify.sh
 
-The offline test uses a locally installed Linux builder image and the rbd-linux-blood volume. A second argument to the shell command, e.g. **sh verify.sh /absolute/path/to/tools**, adds archive, loopback and signed transaction checks. The tools directory must contain only disposable copies of the five named applets. No host devices or live user files are needed. For the ARM64 cross-build and local session installation see [the desktop guide](https://github.com/atlury/rboxb-desktop/blob/main/platform/SERVICES.md).
+The offline test uses a locally installed Linux builder image and the rbd-linux-blood volume. A second argument to the shell command, e.g. **sh verify.sh /absolute/path/to/tools**, adds archive, loopback and signed transaction checks. The tools directory must contain only disposable copies of the six named applets. No host devices or live user files are needed. For the ARM64 cross-build and local session installation see [the desktop guide](https://github.com/atlury/rboxb-desktop/blob/main/platform/SERVICES.md).
 
 ## Physical seats
 

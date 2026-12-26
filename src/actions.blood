@@ -53,6 +53,8 @@ fn command(program:str,args:str) -> std.sys.Command {
 fn provider(role:str,op:str,arg:str) -> Option<std.sys.Command> {
     // The parent pins each applet by descriptor. No caller-selected paths.
     if role=="archives" && arg=="" {
+        if op=="seal" { return .Some(command("/proc/self/fd/7","seal File.key Peer.pub Message Outbox.rbs")) }
+        if op=="unseal" { return .Some(command("/proc/self/fd/7","open File.key Peer.pub Inbox.rbs Received")) }
         if op=="packtar" { return .Some(command("/proc/self/fd/4","-cf Outbox.tar Source")) }
         if op=="packzip" { return .Some(command("/proc/self/fd/5","-r Outbox.zip Source")) }
         if op=="untar" { return .Some(command("/proc/self/fd/4","-xf Inbox.tar -C FromTar")) }
@@ -286,6 +288,7 @@ pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
     if role!="archives" && role!="devices" && role!="drives" && role!="updates" { return 2 }
     provide { Port,std.sys.SystemProcess } {
         if Port.user()==0 || Port.cloexec(3,F_SETFD,1)!=0 { return 1 }
+        let files=role=="archives" && Port.cloexec(7,F_SETFD,1)==0
         let clock=role=="devices" && Port.cloexec(4,F_SETFD,1)==0
         let pending="".clone()
         let raw=[0u8;160]
@@ -294,6 +297,7 @@ pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
             if size<=0 || size>160 { return 0 }
             let req=std.text.from_utf8_lossy(raw[..size.to_u64()])
             let reply=if req=="sample" && !clock { "Error  Local time provider unavailable." }
+                else if (req=="seal" || req=="unseal") && !files { "Error  Private files disabled." }
                 else { dispatch(role,req,mut pending) }
             if reply.len==0 || reply.len>CAP || Port.send(3,reply,MSG_NOSIGNAL)!=reply.len.to_i64() { return 1 }
         }
@@ -305,6 +309,8 @@ test "exact role and target" {
     assert provider("archives","packtar","..") is .None
     assert provider("archives","packzip","") is .Some(_)
     assert provider("devices","untar","") is .None
+    assert provider("archives","seal","path") is .None
+    assert provider("updates","unseal","") is .None
     assert provider("drives","pair","01:23:45:67:89:ab") is .None
     assert provider("devices","pair","01:23:45:67:89:ab") is .Some(_)
     assert printer("Office-01") && !printer("-d") && !printer("") && !printer("new name")
