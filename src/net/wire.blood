@@ -81,9 +81,27 @@ fn get(data:[u8],at:u64,n:u64)->u64 {
     for i:u64 in 0..n { x=(x<<8)|data[at+i].to_u64() }
     x
 }
+// An idle timer can be refreshed by either direction. Open records and
+// unanswered requests have independent cutoffs which can only shorten it.
+fn earlier(end:u64,active:u64)->u64 {
+    if active!=0 && active<end { active } else { end }
+}
+fn transport_counterexample()->u64 {
+    for t:u64 in 1..6 {
+        for a:u64 in 0..6 {
+            for b:u64 in 0..6 {
+                let limit=earlier(earlier(t,a),b)
+                for i:u64 in 0..7 {
+                    if (i<limit)!=(i<t && (a==0 || i<a) && (b==0 || i<b)) { return 30001 }
+                }
+            }
+        }
+    }
+    counterexample()
+}
 // Refuse a build if a finite domain check returns a counterexample.
 type Verified = u64 where self == 0
-const VERIFIED:Verified=Verified(counterexample())
+const VERIFIED:Verified=Verified(transport_counterexample())
 pub fn main()->u8 needs { std.os.Libc,std.sys.Env } {
     let _=VERIFIED
     let args=std.os.args_bytes()

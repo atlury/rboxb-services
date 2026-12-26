@@ -214,6 +214,26 @@ def quic_loss():
     assert seen=={'initial','handshake','application','duplicate'},seen
     print('quic lost Initial, damaged Handshake and application packets, duplicate delivery OK')
 
+def partial_record():
+    # One byte of an inbound length has arrived. Traffic sent by the
+    # local desktop must not renew that partial record's deadline.
+    ctl,app=socket.socketpair()
+    client,peer=tcp()
+    with ctl,peer,spawn('iwarp','client',[app,client]) as p:
+        try:
+            peer.settimeout(3)
+            assert peer.recv(20,socket.MSG_WAITALL)==b'MPA ID Req Frame\x40\1\0\0'
+            peer.sendall(b'MPA ID Rep Frame\x40\1\0\0'+bytes(1))
+            start=time.monotonic()
+            for i in range(4):
+                ctl.sendall(b'ok')
+                assert len(peer.recv(28,socket.MSG_WAITALL))==28
+                time.sleep(3)
+            assert p.wait(6)==1 and 14<=time.monotonic()-start<=18 and ctl.recv(1)==b''
+        finally:
+            if p.poll() is None:p.kill()
+    print('iwarp partial record timed out during opposite-direction progress')
+
 def refuse():
     for kind,link in [('homa',udp()),('quic',tcp()),('rist',tcp()),('iwarp',udp())]:
         a,b=socket.socketpair()
@@ -236,6 +256,8 @@ if __name__=='__main__':
     if len(sys.argv)==3 and sys.argv[2]=='--homa':
         transfer('homa',*homa())
         desktop('homa',homa)
+    elif sys.argv[2:]==['--deadline']:
+        partial_record()
     elif len(sys.argv)==2:
         refuse()
         iwarp()
@@ -251,4 +273,4 @@ if __name__=='__main__':
         with pair('quic',udp(),pins(keys,True)) as (a,b,ps):
             assert ps[0].wait(4)==1 and a.recv(1)==b''
         print('quic wrong TLS pin refused')
-    else:raise SystemExit('usage: net_test.py BIN [--homa]')
+    else:raise SystemExit('usage: net_test.py BIN [--homa|--deadline]')

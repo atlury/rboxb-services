@@ -62,8 +62,9 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
     let s=base+REGION
     let seq=0u64;let expected=1u64;let pending=0u64
     let eof=false;let done=false
-    let end=now()?+TIMEOUT
+    let idle=now()?+TIMEOUT;let reply=0u64
     while !eof || !done || pending!=0 {
+        let end=earlier(idle,reply)
         let local=if pending==0 && !eof { READ } else { 0i16 }
         wait(local,READ,0,end)?
         check(now()?<end)?
@@ -72,6 +73,7 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
             if n>=0 {
                 seq+=1;check(seq<=4294967295)?
                 put(mut buf,0,seq,8);eof=n==0
+                reply=now()?+TIMEOUT
                 pending=rpc(base,peer,buf[..8+n.to_u64()],0,seq,end)?
             }
         }
@@ -90,7 +92,7 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
         args=[0u8;104];little(mut args,32,4,1);little(mut args,40,4,off)
         if id&1==0 {
             check(id!=0 && id==pending && cookie==seq && n==8 && get(buf,0,8)==seq)?
-            pending=0
+            pending=0;reply=0
         } else {
             check(!done && cookie==0 && get(buf,0,8)==expected)?
             expected+=1
@@ -102,7 +104,7 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
             }
             let _=rpc(base,peer,buf[..8],id,0,end)?
         }
-        end=now()?+TIMEOUT
+        idle=now()?+TIMEOUT
     }
 }
 fn run(client:bool) needs { Homa,Io,std.os.Libc } fails { std.os.Errno } {

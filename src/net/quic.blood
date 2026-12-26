@@ -1,11 +1,20 @@
 namespace rb
 // Single connected tuple, three separate packet number spaces. One
 // outstanding segment in each direction bounds memory and congestion.
+// Ten attempts cover 15 seconds even at the minimum 20 ms probe
+// interval. ACK-only packets can fall between attempts, so retain the
+// exact sent numbers for the current frame, never a contiguous range.
+struct Flight { level:u8=0,sent:[u64;10]=[0u64;10],count:u64=0,done:bool=false }
+fn acknowledges(f:Flight,level:u8,pn:u64)->bool {
+    if level!=f.level { return false }
+    for i:u64 in 0..f.count { if f.sent[i]==pn { return true } }
+    false
+}
 struct Channel {
     r:Route,first:Epoch=Epoch {},hs:Epoch=Epoch {},app:Epoch=Epoch {},
     hello:std.bytes.Bytes,auth:std.bytes.Bytes,
     validated:bool=false,credit:u64=0,confirmed:bool=false,deadline:u64,
-    timer:Timer=Timer {},waiting:bool=false,level:u8=0,pn:u64=0,
+    timer:Timer=Timer {},flight:Flight=Flight {},delivery:u64=0,
     pending:[u8;1100]=[0u8;1100],used:u64=0,accepted:u64=0,reply:u64=0,
     offset:u64=0,finished:bool=false,started:bool=false
 }
@@ -15,12 +24,14 @@ fn transmit(mut c:Channel,level:u8,frame:[u8],track:bool) needs { Io } fails { s
     if level==FIRST { n=seal(mut c.first.tx,c.r,level,frame,mut buf)?;next=c.first.tx.number }
     else if level==HS { n=seal(mut c.hs.tx,c.r,level,frame,mut buf)?;next=c.hs.tx.number }
     else { n=seal(mut c.app.tx,c.r,level,frame,mut buf)?;next=c.app.tx.number }
-    if track { c.waiting=true;c.level=level;c.pn=next-1 }
     if !c.r.client && !c.validated {
         if c.credit<n { return }
         c.credit-=n
     }
-    let _=send(NET,buf[..n])?
+    let sent=send(NET,buf[..n])?
+    if track && sent==n {
+        c.flight.sent[c.flight.count]=next-1;c.flight.count+=1
+    }
 }
 fn ack(mut c:Channel,level:u8,pn:u64) needs { Io } fails { std.os.Errno } {
     let reply=std.bytes.Bytes.new()
@@ -38,7 +49,7 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
     if data[0]==2 {
         let got=var(data,mut pos)?
         check(data.len>=pos+3 && padding(data[pos..]))?
-        if c.waiting && c.level==level && c.pn==got { c.waiting=false }
+        if acknowledges(c.flight,level,got) { c.flight.done=true }
         return
     }
     if data[0]==6 && level!=APP {
@@ -57,7 +68,7 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
                 check(n<=1100 && data[0]==14)?
                 if c.used==0 {
                     for i:u64 in 0..n { c.pending[i]=data[pos+i] }
-                    c.used=n
+                    c.used=n;c.delivery=now()?+TIMEOUT
                 } else { check(std.bytes.eq(c.pending[..c.used],data[pos..]))? }
                 c.reply=pn
                 return
@@ -104,16 +115,19 @@ fn incoming(mut c:Channel,mut buf:[u8]) needs { Io } fails { std.os.Errno } {
     process(mut c,level,pn,body.view_of())?
 }
 fn step(mut c:Channel,local:i16,until:u64) needs { Io } fails { std.os.Errno } {
-    wait(if c.used==0 { local } else { local|WRITE },READ,0,until)?
+    // A blocked local write has its own budget, independent of progress
+    // in the other direction and of duplicate packets.
+    let limit=earlier(c.deadline,c.delivery)
+    wait(if c.used==0 { local } else { local|WRITE },READ,0,std.num.min(until,limit))?
+    check(now()?<limit)?
     if c.used>0 {
         let n=send(LOCAL,c.pending[c.accepted..c.used])?
         c.accepted+=n
         if c.accepted==c.used {
-            c.offset+=c.used;c.used=0;c.accepted=0;c.started=true
+            c.offset+=c.used;c.used=0;c.accepted=0;c.delivery=0;c.started=true
             ack(mut c,APP,c.reply)?
         }
     }
-    check(now()?<c.deadline)?
     let buf=[0u8;1200]
     let n=receive(NET,mut buf,true)?
     if n>0 { incoming(mut c,mut buf[..n.to_u64()])? }
@@ -133,18 +147,22 @@ fn probe(t:Timer)->u64 {
     let p=t.smooth+4*t.variation+1
     if p<20 { 20 } else if p>TIMEOUT { TIMEOUT } else { p }
 }
+fn backoff(delay:u64)->u64 { if delay<TIMEOUT/2 { delay*2 } else { TIMEOUT } }
 fn reliable(mut c:Channel,level:u8,frame:[u8]) needs { Io } fails { std.os.Errno } {
     let delay=probe(c.timer)
-    loop {
-        transmit(mut c,level,frame,true)?
+    c.flight=Flight { level }
+    for attempt:u64 in 0..c.flight.sent.len {
         let start=now()?;let end=start+delay
-        while c.waiting && now()?<end { step(mut c,0,if end<c.deadline { end } else { c.deadline })? }
-        if !c.waiting {
-            if level!=FIRST { observed(mut c.timer,now()?-start) }
+        check(start<earlier(c.deadline,c.delivery))?
+        transmit(mut c,level,frame,true)?
+        while !c.flight.done && now()?<end { step(mut c,0,end)? }
+        if c.flight.done {
+            if level!=FIRST && attempt==0 { observed(mut c.timer,now()?-start) }
             return
         }
-        delay=if delay<TIMEOUT/2 { delay*2 } else { TIMEOUT }
+        delay=backoff(delay)
     }
+    fail bad()
 }
 fn send_crypto(mut c:Channel,level:u8,data:[u8]) needs { Io } fails { std.os.Errno } {
     let at=0u64
@@ -235,10 +253,11 @@ fn pump(mut c:Channel) needs { Io } fails { std.os.Errno } {
     // Open client stream zero even for a server-first application.
     if c.r.client { reliable(mut c,APP,b"\x0e\0\0\0")? }
     while !eof || !c.finished {
-        let pos=c.offset
+        let pos=c.offset;let done=c.finished
         let enabled=(!eof && (c.r.client || c.started))
         step(mut c,if enabled { READ } else { 0i16 },c.deadline)?
-        if c.offset!=pos { c.deadline=now()?+TIMEOUT }
+        if c.delivery!=0 { c.deadline=c.delivery }
+        else if c.offset!=pos || c.finished!=done { c.deadline=now()?+TIMEOUT }
         if enabled {
             let n=receive(LOCAL,mut buf,false)?
             if n>=0 {
@@ -248,6 +267,7 @@ fn pump(mut c:Channel) needs { Io } fails { std.os.Errno } {
                 vi(mut frame,sent)?;vi(mut frame,n.to_u64())?
                 frame.push_bytes(buf[..n.to_u64()])
                 sent+=n.to_u64();check(sent<=268435456)?
+                c.deadline=now()?+TIMEOUT
                 reliable(mut c,APP,frame.view_of())?
                 c.deadline=now()?+TIMEOUT
             }
@@ -279,6 +299,24 @@ fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {
     pump(mut c)?
 }
 fn counterexample()->u64 {
+    // Odd numbers represent tracked sends. Even slots and other
+    // packet spaces must never complete a frame, including empty flights.
+    let f=Flight { level:APP }
+    for k:u64 in 0..11 {
+        for n:u64 in 0..21 {
+            let expected=n%2==1 && n<2*k
+            if acknowledges(f,APP,n)!=expected || acknowledges(f,HS,n) { return 2001+21*k+n }
+        }
+        if k<10 { f.sent[k]=2*k+1;f.count+=1 }
+    }
+    // The send history must cover exactly the probes that can fit in
+    // one timeout at the minimum delay. The last wait is clipped by step.
+    let elapsed=0u64;let delay=probe(Timer { smooth:1 })
+    for i:u64 in 0..f.sent.len {
+        if elapsed>=TIMEOUT { return 2250+i }
+        elapsed+=delay;delay=backoff(delay)
+    }
+    if elapsed<TIMEOUT || delay>TIMEOUT { return 2260 }
     let timer=Timer {}
     if probe(timer)!=999 { return 1102 }
     for ms:u64 in 0..256 {

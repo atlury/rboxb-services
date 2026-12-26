@@ -56,12 +56,14 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
     let got=0u64;let need=2u64;let rd=0u64
     let sent=0u64;let pending=0u64
     let eof=false;let done=false
-    let end=now()?+TIMEOUT
+    let idle=now()?+TIMEOUT
+    let outbound=0u64;let inbound=0u64
     while !eof || !done || pending>0 || rd>0 {
         let a=if !eof && pending==0 { READ } else { 0i16 }
         let b=if !done && rd==0 { READ } else { 0i16 }
         if rd>0 { a=a|WRITE }
         if pending>0 { b=b|WRITE }
+        let end=earlier(earlier(idle,outbound),inbound)
         wait(a,b,0,end)?
         check(now()?<end)?
         if a&READ!=0 {
@@ -69,6 +71,7 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
             if n==0 { eof=true;let _=Io.finish(NET,1)? }
             if n>0 {
                 check(out_id<=4294967295)?
+                outbound=now()?+TIMEOUT
                 pending=frame(mut tx,n.to_u64(),out_id)
                 out_id+=1;sent=0
             }
@@ -76,13 +79,14 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
         if pending>0 {
             let n=send(NET,tx[sent..pending])?
             sent+=n
-            if n>0 { end=now()?+TIMEOUT }
-            if sent==pending { pending=0 }
+            if n>0 { idle=now()?+TIMEOUT }
+            if sent==pending { pending=0;outbound=0 }
         }
         if b&READ!=0 {
             let n=receive(NET,mut rx[got..need],false)?
             if n==0 { check(got==0)?;done=true;let _=Io.finish(LOCAL,1)? }
             if n>0 {
+                if got==0 { inbound=now()?+TIMEOUT }
                 got+=n.to_u64()
                 if got==2 {
                     let len=get(rx,0,2)
@@ -100,9 +104,9 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
             if rd<limit {
                 let n=send(LOCAL,rx[rd..limit])?
                 rd+=n
-                if n>0 { end=now()?+TIMEOUT }
+                if n>0 { idle=now()?+TIMEOUT }
             }
-            if rd==limit { rd=0;got=0;need=2 }
+            if rd==limit { rd=0;got=0;need=2;inbound=0 }
         }
     }
 }

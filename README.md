@@ -21,7 +21,7 @@ Install the tools independently, under root-owned directories. The desktop pins 
 
 File encryption requires a separate launcher grant. The worker can ask the [experimental file applet](https://github.com/atlury/rboxb/blob/main/linux/SEAL.md) to sign and encrypt Message to Outbox.rbs, or verify and decrypt Inbox.rbs to Received. Only the pre-provisioned File.key and Peer.pub are used. Never place these keys under Source. The desktop disables this grant by default. No key bytes cross the GUI protocol.
 
-Signed updates use the existing ML-DSA-65 verifier. Signing and distribution of trust material stay outside the worker. Local IPC uses inherited descriptors. The Preferences time query goes to a local [NTP](https://www.rfc-editor.org/rfc/rfc5905.html) responder, is marked unauthenticated and cannot set the clock. Provision trusted time independently. System Wi-Fi and Bluetooth retain their own link security. These workers do not open a remote management listener or replace the running OS.
+Signed updates use the existing ML-DSA-65 verifier. Signing and distribution of trust material stay outside the worker. Local IPC uses inherited descriptors. The Preferences time query goes to a local [NTP](https://www.rfc-editor.org/rfc/rfc5905.html) responder, is marked unauthenticated and cannot set the clock. The separate [signed clock worker](NETWORK.md#signed-time-reference) supports one-shot reports, continuous observation and explicitly authorized gradual correction. System Wi-Fi and Bluetooth retain their own link security. These workers do not open a remote management listener or replace the running OS.
 
 ## Build and check
 

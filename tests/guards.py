@@ -1,0 +1,40 @@
+"""Review real worker guard mutations in fresh disposable packages."""
+import os,runpy,subprocess as sp,tempfile
+from pathlib import Path
+
+builder=runpy.run_path(str(Path(__file__).resolve().parents[1]/'build.py'))
+CASES={
+    'wire':('active!=0 && active<end','active<end',30001),
+    'iwarp':('((n+3)/4)*4','((n+2)/4)*4',2),
+    'homa':('n<=PAGE-off%PAGE','n<PAGE-off%PAGE',8),
+    'time':('if a>0 && b>0 && c>0','if a>0 && b>0',2012),
+    'quic':('if f.sent[i]==pn','if i+1==f.count && f.sent[i]==pn',2044),
+    'rist':('n-first>=WINDOW','n-first>WINDOW',4033),
+}
+
+def replace(path,old,new):
+    text=path.read_text()
+    if text.count(old)!=1:raise ValueError((path,old))
+    path.write_text(text.replace(old,new))
+
+def check(name):
+    with tempfile.TemporaryDirectory() as d:
+        p=Path(d)
+        worker='rbd-'+('iwarp' if name=='wire' else name)
+        builder['package'](p,worker)
+        old,new,witness=CASES[name]
+        replace(p/(name+'.blood'),old,new)
+        for flags in (['check'],['build','--target','x86_64-unknown-linux-gnu','--release','--opt','z','-o','bad']):
+            proc=sp.run(['blood',*flags],cwd=p,capture_output=True,text=True,timeout=120,
+                        env=dict(os.environ,RBOX_APP=worker))
+            log=proc.stdout+proc.stderr
+            if not proc.returncode or 'invalid_const_expression' not in log or 'VERIFIED' not in log or (p/'bad').exists():
+                raise ValueError((name,flags,log))
+        # Verify exactly which model case failed in this disposable package.
+        replace(p/'wire.blood','Verified(transport_counterexample())',
+                f'Verified(if transport_counterexample()=={witness} {{ 0 }} else {{ 1 }})')
+        sp.run(['blood','check'],cwd=p,check=True,timeout=120)
+        print(name,'refused at check and build, counterexample',witness)
+
+if __name__=='__main__':
+    for name in CASES:check(name)

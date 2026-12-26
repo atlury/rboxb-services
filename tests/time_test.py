@@ -1,7 +1,9 @@
 """Disposable, distinct clock keys. No system clock is changed."""
-import socket,struct,time
-from net_test import provision,spawn,tcp
-assert __debug__
+import os,runpy,socket,struct,time
+from pathlib import Path
+if not __debug__ or os.geteuid()==0: raise SystemExit("Run unprivileged with assertions enabled")
+net=runpy.run_path(str(Path(__file__).with_name('net_test.py')))
+provision,spawn,tcp,pair=(net[k] for k in ('provision','spawn','tcp','pair'))
 
 def config(data):
     a,b=socket.socketpair(type=socket.SOCK_SEQPACKET)
@@ -44,3 +46,18 @@ exchange(wrong=True)
 exchange(replay=old)
 exchange(grant=b"ADVANCE1") # system clock is already ahead of the signed lower bound
 print('Signed time, private supervisor report, wrong pin and replay refusal passed')
+
+# Watch uses a fresh nonce per exchange. Revocation interrupts the long
+# cadence wait at both endpoints without a signal or a network request.
+with pair('time',tcp(),(config(keys['server.pub']+b'WATCH001'),config(keys['server.seed']+b'WATCH001'))) as (read,ctl,procs):
+    previous=0
+    last=0
+    for i in range(3):
+        utc,start,end=struct.unpack('>QQQ',read.recv(24,socket.MSG_WAITALL))
+        assert previous<utc<=time.time_ns() and 0<=end-start<=2000000000
+        assert not i or start-last>=1990000000
+        previous,last=utc,end
+    assert all(p.poll() is None for p in procs)
+    read.close()
+    assert all(p.wait(3)==1 for p in procs)
+print('Three signed time samples, cadence and controller revocation passed')

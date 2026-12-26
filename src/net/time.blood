@@ -1,7 +1,10 @@
 namespace rb
 // Authenticated clock sample for a private supervisor, independent of
 // unauthenticated ntpdig. Only a private launcher grant can request a step.
+@repr(C)
+struct Adjustment { sec:i64=0,usec:i64=0 }
 extern service Clock {
+    fn slew(mut delta:Adjustment,mut prior:Adjustment)->i32 fails { std.os.Errno } = "adjtime"
     fn set(kind:i32,mut ts:std.os.Timespec)->i32 fails { std.os.Errno } = "clock_settime"
 }
 fn permitted(current:u64,earliest:u64)->bool {
@@ -36,51 +39,128 @@ fn transfer(mut data:[u8],write:bool,end:u64) needs { Io } fails { std.os.Errno 
     }
 }
 fn fresh(elapsed:u64)->bool { elapsed<=MAX_RTT*1000000 }
+// Poll both sockets while idle. Revoking the private report socket stops
+// monitoring immediately. A persistent peer cannot request unbounded signing.
+fn pause(client:bool,delay:u64) needs { Io } fails { std.os.Errno } {
+    let until=now()?+delay
+    loop {
+        let t=now()?
+        if t>=until { check(client)?;return }
+        let f=Interests { local:watch(LOCAL,READ),net:watch(NET,READ),aux:watch(-1,0) }
+        let n=try { Io.poll(mut f,2,(until-t).to_i32())? } catch {
+            std.os.Errno { code }=>{ if retry(code) { continue };fail std.os.Errno { code } },
+        }
+        if n>0 {
+            check(f.local.ready==0 && !client && f.net.ready==READ)?
+            return
+        }
+    }
+}
+// Uncertainty interval [low,high] in ns. No adjustment inside a 1ms
+// dead band, no step and no assumption of equal one-way network delays.
+fn correction(low:i64,high:i64)->i64 {
+    if low>high || low< -60000000000 || high>60000000000 { return 0 }
+    if low>1000000 { return if low>=10000000 { 10000 } else { low/1000 } }
+    if high< -1000000 { return if high<= -10000000 { -10000 } else { high/1000 } }
+    0
+}
+fn agree(a:i64,b:i64,c:i64)->i64 {
+    if a>0 && b>0 && c>0 { return if a<b && a<c { a } else if b<c { b } else { c } }
+    if a<0 && b<0 && c<0 { return if a>b && a>c { a } else if b>c { b } else { c } }
+    0
+}
 fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } {
     socket(NET,1,6)?
     check(option(AUX,39)?==1 && option(AUX,3)?==5)?
-    let end=now()?+MAX_RTT
     let data=[0u8;3357]
     if !client {
         let pair=DsaKeyPair {};defer std.mem.volatile_zero(mut pair.sk)
+        let config=[0u8;40];defer std.mem.volatile_zero(mut config)
+        let n=receive(AUX,mut config,true)?
+        check((n==32 || (n==40 && std.bytes.eq(config[32..],b"WATCH001"))) && !std.crypto.ct_eq(config[..32],[0u8;32]))?
         let seed=[0u8;32];defer std.mem.volatile_zero(mut seed)
-        check(receive(AUX,mut seed,true)?==32 && !std.crypto.ct_eq(seed,[0u8;32]))?
+        for i:u64 in 0..32 { seed[i]=config[i] }
         mldsa65_keygen(seed,mut pair)
-        transfer(mut data[..40],false,end)?
-        check(std.bytes.eq(data[..8],b"RBTIME01"))?
-        put(mut data,40,stamp(0)?,8)
-        let sig=sign_checked(pair,data[..48])?
-        for i:u64 in 0..3309 { data[48+i]=sig[i] }
-        transfer(mut data,true,end)?
-        return
+        std.mem.volatile_zero(mut seed);std.mem.volatile_zero(mut config)
+        let last=0u64
+        loop {
+            let end=now()?+MAX_RTT
+            transfer(mut data[..40],false,end)?
+            check(std.bytes.eq(data[..8],b"RBTIME01"))?
+            check(end>=last+1000)?
+            last=end
+            put(mut data,40,stamp(0)?,8)
+            let sig=sign_checked(pair,data[..48])?
+            for i:u64 in 0..3309 { data[48+i]=sig[i] }
+            transfer(mut data,true,end)?
+            if n==32 { return }
+            pause(false,75000)?
+        }
     }
     let config=[0u8;1960]
     let n=receive(AUX,mut config,true)?
     let apply=n==1960 && std.bytes.eq(config[1952..],b"ADVANCE1")
-    check(n==1952 || apply)?
+    let adjust=n==1960 && std.bytes.eq(config[1952..],b"SLEW0001")
+    let monitor=adjust || (n==1960 && std.bytes.eq(config[1952..],b"WATCH001"))
+    check(n==1952 || apply || monitor)?
     let pin=[0u8;1952]
     for i:u64 in 0..1952 { pin[i]=config[i] }
     let query=[0u8;40]
     for i:u64 in 0..8 { query[i]=b"RBTIME01"[i] }
-    let _=KeyOS.random(mut query[8..])?
-    let start=stamp(BOOTTIME)?
-    transfer(mut query,true,end)?
-    transfer(mut data,false,end)?
-    check(std.crypto.ct_eq(query,data[..40]))?
-    let sig=[0u8;3309]
-    for i:u64 in 0..3309 { sig[i]=data[48+i] }
-    check(mldsa65_verify(pin,data[..48],sig))?
-    let finish=stamp(BOOTTIME)?
-    let utc=get(data,40,8)
-    check(finish>=start && fresh(finish-start) && utc>=1577836800000000000 && utc<4102444800000000000)?
-    if apply { advance(utc)? }
-    // The authority sampled between these two local boot timestamps.
-    // Provide the full interval so policy never has to assume symmetric delay.
-    let report=[0u8;24]
-    put(mut report,0,utc,8);put(mut report,8,start,8);put(mut report,16,finish,8)
-    check(send(LOCAL,report)?==24)?
+    let last=0u64
+    let prev=0i64;let older=0i64
+    let warm=2u64
+    loop {
+        let end=now()?+MAX_RTT
+        let _=KeyOS.random(mut query[8..])?
+        let start=stamp(BOOTTIME)?
+        transfer(mut query,true,end)?
+        transfer(mut data,false,end)?
+        check(std.crypto.ct_eq(query,data[..40]))?
+        let sig=[0u8;3309]
+        for i:u64 in 0..3309 { sig[i]=data[48+i] }
+        check(mldsa65_verify(pin,data[..48],sig))?
+        let finish=stamp(BOOTTIME)?
+        let utc=get(data,40,8)
+        check(finish>=start && fresh(finish-start) && utc>=1577836800000000000 && utc<4102444800000000000)?
+        check(utc>last)?
+        last=utc
+        if apply { advance(utc)? }
+        if adjust {
+            let local=stamp(0)?
+            let elapsed=stamp(BOOTTIME)?-start
+            check(fresh(elapsed))?
+            let low=utc.to_i64()-local.to_i64()
+            let high=low+elapsed.to_i64()
+            check(low>= -60000000000 && high<=60000000000)?
+            let change=correction(low,high)
+            let us=agree(older,prev,change)
+            older=prev;prev=change
+            if us!=0 {
+                let delta=Adjustment { usec:us };let prior=Adjustment {}
+                let _=Clock.slew(mut delta,mut prior)?
+            }
+        }
+        // The authority sampled between these two local boot timestamps.
+        // Provide the full interval so policy never has to assume symmetric delay.
+        let report=[0u8;24]
+        put(mut report,0,utc,8);put(mut report,8,start,8);put(mut report,16,finish,8)
+        check(send(LOCAL,report)?==24)?
+        if !monitor { return }
+        pause(true,if warm>0 { 2000 } else { 60000 })?
+        if warm>0 { warm-=1 }
+    }
 }
 fn counterexample()->u64 {
+    for i:u64 in 0..27 {
+        let x=i.to_i64()
+        let a=x%3-1;let b=(x/3)%3-1;let c=x/9-1
+        if agree(a*10000,b*2000,c*3000)!=(if a==b && b==c { a*2000 } else { 0 }) { return 2004+i }
+    }
+    if correction(-2000000,2000000)!=0 || correction(1000000,2000000)!=0 ||
+        correction(1001000,2000000)!=1001 || correction(-2000000,-1001000)!= -1001 ||
+        correction(60000000000,60000000000)!=10000 || correction(1,60000000001)!=0 ||
+        correction(-60000000000,-10000000)!= -10000 || correction(2000000,1)!=0 { return 2031 }
     if permitted(10,10) || permitted(10,9) || !permitted(10,11) || !permitted(10,60000000010) ||
         permitted(10,60000000011) || permitted(std.u64.MAX,0) { return 2003 }
     for n:u64 in 0..2002 {

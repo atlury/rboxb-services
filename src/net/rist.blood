@@ -9,7 +9,9 @@ const NACK:u64=16
 @derive(Copy)
 struct Slot { data:[u8;1200]=[0u8;1200],len:u64=0,at:u64=16 }
 struct Flow {
-    id:u64=0,first:u64=0,next:u64=0,fin:bool=false,
+    // On receive, terminal is one past the queued FIN. fin becomes true
+    // only after all preceding gaps close and the FIN reaches fd 3.
+    id:u64=0,first:u64=0,next:u64=0,terminal:u64=0,fin:bool=false,
     slots:[Slot;32]=[Slot {};32]
 }
 fn seq(id:u64,n:u64)->u64 { ((id>>16)+n)&65535 }
@@ -20,15 +22,24 @@ fn header(mut data:[u8],id:u64,n:u64,t:u64,fin:bool) {
     put(mut data,8,id,4)
     put(mut data,12,n,4)
 }
+fn admissible(first:u64,high:u64,terminal:u64,n:u64,marker:bool)->bool {
+    if n<first || n-first>=WINDOW || n>=4294967295 { return false }
+    if marker { return terminal==0 && high<=n+1 }
+    terminal==0 || n+1<terminal
+}
+fn announced(first:u64,terminal:u64,sent:u64)->bool {
+    (sent<=first || sent-first<=WINDOW) && (terminal==0 || sent<=terminal)
+}
 fn incoming(mut f:Flow,p:[u8])->bool {
-    if p.len<16 || p[0]!=128 || p[1]!=(if p.len==16 { 224u8 } else { 96u8 }) { return false }
+    if p.len<16 || p.len>MTU || p[0]!=128 || p[1]!=(if p.len==16 { 224u8 } else { 96u8 }) { return false }
     let id=get(p,8,4)&4294967294
     let n=get(p,12,4)
-    if id==0 || (f.id!=0 && id!=f.id) || n<f.first || n>=f.first+WINDOW || n>=4294967295 ||
-        seq(id,n)!=get(p,2,2) || f.fin { return false }
-    f.id=id
+    if id==0 || (f.id!=0 && id!=f.id) || f.fin || seq(id,n)!=get(p,2,2) ||
+        !admissible(f.first,f.next,f.terminal,n,p.len==16) { return false }
     let i=n%WINDOW
     if f.slots[i].len!=0 { return false }
+    f.id=id
+    if p.len==16 { f.terminal=n+1 }
     for k:u64 in 16..p.len { f.slots[i].data[k]=p[k] }
     f.slots[i].len=p.len;f.slots[i].at=16
     if n>=f.next { f.next=n+1 }
@@ -40,7 +51,7 @@ fn report(mut p:[u8],tx:Flow,rx:Flow)->u64 {
     p[16]=1;p[17]=8
     let hex=b"0123456789abcdef"
     for i:u64 in 0..8 { p[18+i]=hex[(tx.id>>(28-i*4))&15] }
-    put(mut p,28,0x80cc0005,4);put(mut p,32,tx.id,4)
+    put(mut p,26,0,2);put(mut p,28,0x80cc0005,4);put(mut p,32,tx.id,4)
     put(mut p,36,0x52424431,4);put(mut p,40,tx.next,4)
     put(mut p,44,rx.id,4);put(mut p,48,rx.first,4)
     let gap=rx.first
@@ -62,7 +73,9 @@ fn control(mut tx:Flow,mut rx:Flow,p:[u8],repair:bool)->bool needs { Io } fails 
     let id=get(p,4,4)
     if id==0 || id&1!=0 || (rx.id!=0 && rx.id!=id) || get(p,12,4)!=id || get(p,32,4)!=id { return false }
     let sent=get(p,40,4);let ack=get(p,48,4)
-    if sent>rx.first+WINDOW || ack>tx.next || get(p,44,4)!=tx.id && (ack!=0 || p.len==68) { return false }
+    let target=get(p,44,4)
+    if !announced(rx.first,rx.terminal,sent) || ack>tx.next ||
+        (target!=tx.id && (target!=0 || ack!=0 || p.len==68)) { return false }
     if p.len==68 && (get(p,52,4)!=0x81cd0003 || get(p,56,4)!=id || get(p,60,4)!=tx.id) { return false }
     rx.id=id
     if sent>rx.next { rx.next=sent }
@@ -79,34 +92,36 @@ fn control(mut tx:Flow,mut rx:Flow,p:[u8],repair:bool)->bool needs { Io } fails 
     }
     true
 }
+// Announcements can open a gap. Only sequential delivery or cumulative
+// credit in that direction moves its deadline. Heartbeats do neither.
+fn pending(prior:u64,more:bool,advanced:bool,t:u64)->u64 {
+    if !more { 0 } else if prior==0 || advanced { t+TIMEOUT } else { prior }
+}
 fn pump(id:u64) needs { Io } fails { std.os.Errno } {
     let tx=Flow { id };let rx=Flow {}
     let p=[0u8;1200];let rtcp=[0u8;68]
-    let blocked=0u64
+    let inbound=0u64;let outbound=0u64
     let report_at=0u64;let repair_at=0u64
-    let t=now()?;let peer=t;let progress=t;let finish=0u64
+    let idle=now()?+TIMEOUT;let finish=0u64
     loop {
         let a=if !tx.fin && tx.next-tx.first<WINDOW { READ } else { 0i16 }
         let idx=rx.first%WINDOW
         if !rx.fin && rx.slots[idx].len!=0 { a=a|WRITE }
-        wait(a,READ,READ,report_at)?
-        t=now()?
+        let end=earlier(earlier(idle,inbound),outbound)
+        wait(a,READ,READ,earlier(std.num.min(report_at,end),finish))?
+        let t=now()?
         if finish!=0 && t>=finish { return }
-        check(t<peer+TIMEOUT && (tx.first==tx.next || t<progress+TIMEOUT))?
+        check(t<end)?
+        let delivered=rx.first;let credited=tx.first
         let ctrl=receive(AUX,mut p,true)?
         if ctrl>0 {
-            let before=tx.first
             let valid=control(mut tx,mut rx,p[..ctrl.to_u64()],t>=repair_at)?
-            if tx.first>before { progress=t }
             if valid && ctrl==68 && t>=repair_at { repair_at=t+NACK }
-            if valid { peer=t }
         }
         let packet=receive(NET,mut p,true)?
-        if packet>0 && incoming(mut rx,p[..packet.to_u64()]) { peer=t }
+        if packet>0 { let _=incoming(mut rx,p[..packet.to_u64()]) }
         let len=rx.slots[idx].len
-        if len!=0 {
-            if blocked==0 { blocked=t+TIMEOUT }
-            check(t<blocked)?
+        if !rx.fin && len!=0 {
             if len==16 { rx.fin=true;let _=Io.finish(LOCAL,1)? }
             else {
                 let start=rx.slots[idx].at
@@ -114,7 +129,7 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
                 rx.slots[idx].at+=n
             }
             if rx.slots[idx].at==len {
-                rx.slots[idx].len=0;rx.first+=1;blocked=0
+                rx.slots[idx].len=0;rx.first+=1
                 if rx.fin || rx.first%16==0 { report_at=t }
             }
         }
@@ -127,11 +142,13 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
                 header(mut tx.slots[i].data,id,tx.next,t,tx.fin)
                 tx.slots[i].len=16+n.to_u64()
                 let _=send(NET,tx.slots[i].data[..16+n.to_u64()])?
-                if tx.next==tx.first { progress=t }
                 tx.next+=1
                 if tx.fin || tx.next-tx.first==WINDOW { report_at=t }
             }
         }
+        if delivered!=rx.first || credited!=tx.first { idle=t+TIMEOUT }
+        inbound=pending(inbound,rx.first<rx.next,delivered!=rx.first,t)
+        outbound=pending(outbound,tx.first<tx.next,credited!=tx.first,t)
         if t>=report_at {
             let n=report(mut rtcp,tx,rx)
             let _=send(AUX,rtcp[..n])?
@@ -156,7 +173,39 @@ test "sequence rollover, ordered credit, duplicate suppression and generic NACK"
     assert !incoming(mut rx,p)
     assert report(mut p,tx,rx)==68 && get(p,64,2)==65535 && get(p,66,2)==0
 }
+test "a reordered FIN closes the receive window but preserves missing serials" {
+    let f=Flow {};let p=[0u8;17]
+    header(mut p,8,2,0,true)
+    assert incoming(mut f,p[..16])
+    assert f.terminal==3 && f.next==3 && !f.fin
+    header(mut p,8,3,0,false)
+    assert !incoming(mut f,p)
+    header(mut p,8,1,0,true)
+    assert !incoming(mut f,p[..16])
+    header(mut p,9,1,0,false)
+    assert incoming(mut f,p)
+    header(mut p,8,0,0,false)
+    assert incoming(mut f,p)
+    assert !announced(f.first,f.terminal,4)
+    assert counterexample()==0
+}
 fn counterexample()->u64 {
+    // The first excluded serial aliases the oldest live slot. Check the
+    // inclusive APP high-water mark separately from packet admission.
+    for i:u64 in 0..34 {
+        let n=65535+i
+        if admissible(65535,65535,0,n,false)!=(i<32) { return 4001+i }
+        if announced(65535,0,n)!=(i<=32) { return 4101+i }
+        for j:u64 in 1..33 {
+            let last=65535+j
+            if admissible(65535,last,last,n,false)!=(i+1<j) ||
+                admissible(65535,last,last,n,true) || announced(65535,last,n)!=(i<=j) ||
+                admissible(65535,last,0,n,true)!=(i<32 && i+1>=j) { return 4201+i*32+j }
+        }
+    }
+    if admissible(4294967294,4294967294,0,4294967295,true) || admissible(1,1,0,0,false) { return 5301 }
+    if pending(7,true,false,5)!=7 || pending(7,true,true,5)!=15005 ||
+        pending(0,true,false,5)!=15005 || pending(7,false,true,5)!=0 { return 5302 }
     for base:u64 in 65504..65537 {
         for i:u64 in 0..WINDOW {
             if (65536+seq(2,base+i)-seq(2,base))&65535!=i || (base+i)%WINDOW!=(base%WINDOW+i)%WINDOW { return base }
