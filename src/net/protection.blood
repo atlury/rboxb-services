@@ -1,0 +1,112 @@
+namespace rb
+// RFC 9001 sections 5.1-5.4. Initial protection is public and always
+// AES-128/SHA-256. Handshake and 1-RTT use TLS_AES_256_GCM_SHA384.
+fn invalid()->std.os.Errno { bad() }
+fn expand(prk:[u8],label:[u8],context:[u8],mut out:[u8]) fails { std.os.Errno } {
+    let info=std.bytes.Bytes.new()
+    info.push_u16_be(out.len.to_u16())
+    info.push_byte((6+label.len).to_u8());info.push_bytes(b"tls13 ");info.push_bytes(label)
+    info.push_byte(context.len.to_u8());info.push_bytes(context)
+    try {
+        if prk.len==32 { std.crypto.hkdf_sha256_expand_into(prk,info.view_of(),mut out)? }
+        else { std.crypto.hkdf_sha384_expand_into(prk,info.view_of(),mut out)? }
+    } catch { _=>fail bad() }
+}
+struct Protection {
+    key:[u8;32]=[0u8;32],iv:[u8;12]=[0u8;12],hp:[u8;3840]=[0u8;3840],width:u64=0,
+    number:u64=0
+}
+fn wipe(mut p:Protection) {
+    std.mem.volatile_zero(mut p.key);std.mem.volatile_zero(mut p.hp)
+    std.mem.volatile_zero(mut p.iv);p.width=0
+}
+fn protect(mut p:Protection,secret:[u8]) fails { std.os.Errno } {
+    let n=if secret.len==32 { 16u64 } else { 32u64 }
+    let hp=[0u8;32]
+    defer std.mem.volatile_zero(mut hp)
+    expand(secret,b"quic key",b"",mut p.key[..n])?
+    expand(secret,b"quic iv",b"",mut p.iv)?
+    expand(secret,b"quic hp",b"",mut hp[..n])?
+    let _=aes_expand(hp[..n],mut p.hp)
+    p.width=n
+}
+fn initial(mut p:Protection,cid:[u8],client:bool) fails { std.os.Errno } {
+    let secret=std.crypto.hkdf_sha256_extract(b"\x38\x76\x2c\xf7\xf5\x59\x34\xb3\x4d\x17\x9a\xe6\xa4\xc8\x0c\xad\xcc\xbb\x7f\x0a",cid)
+    let key=[0u8;32]
+    expand(secret,if client { b"client in" } else { b"server in" },b"",mut key)?
+    protect(mut p,key)?
+}
+fn mask(p:Protection,mut b:[u8],at:u64) {
+    let block=[0u8;256]
+    for i:u64 in 0..16 { block[i]=b[at+4+i] }
+    aes_encrypt(p.hp,if p.width==16 { 10u64 } else { 14u64 },mut block)
+    b[0]=b[0]^(block[0]&(if b[0]&128!=0 { 15u8 } else { 31u8 }))
+    for i:u64 in 0..4 { b[at+i]=b[at+i]^block[i+1] }
+}
+fn nonce(p:Protection,n:u64)->[u8;12] {
+    let b=p.iv
+    for i:u64 in 0..4 { b[11-i]=b[11-i]^((n>>(8*i))&255).to_u8() }
+    b
+}
+test "RFC 9001 Appendix A client key, IV and header mask" {
+    let p=Protection {}
+    try { initial(mut p,b"\x83\x94\xc8\xf0\x3e\x51\x57\x08",true)? } catch { _=>assert false }
+    assert std.bytes.eq(p.key[..16],b"\x1f\x36\x96\x13\xdd\x76\xd5\x46\x77\x30\xef\xcb\xe3\xb1\xa2\x2d")
+    assert std.bytes.eq(p.iv,b"\xfa\x04\x4b\x2f\x42\xa3\xfd\x3b\x46\xfb\x25\x5c")
+    let b=[0u8;21];b[0]=195;b[4]=2
+    let sample=b"\xd1\xb1\xc9\x8d\xd7\x68\x9f\xb8\xec\x11\xd2\x42\xb1\x23\xdc\x9b"
+    for i:u64 in 0..16 { b[i+5]=sample[i] }
+    mask(p,mut b,1)
+    assert get(b,0,5)==0xc07b9aec34
+}
+fn vi(mut b:std.bytes.Bytes,v:u64) fails { std.os.Errno } {
+    try { let _=encode_varint(v,mut b)? } catch { _=>fail bad() }
+}
+fn var(data:[u8],mut pos:u64)->u64 fails { std.os.Errno } {
+    let v=try { decode_varint(data,pos)? } catch { _=>fail bad() }
+    pos+=v.len
+    v.value
+}
+const FIRST:u8=0
+const HS:u8=1
+const APP:u8=2
+const FLAGS:[u8;3]=[195,227,67]
+fn header(mut buf:[u8],r:Route,level:u8,n:u64,length:u64)->u64 {
+    let dcid=if !r.client { r.cid } else if r.sid==0 { r.original } else { r.sid }
+    buf[0]=FLAGS[level.to_u64()]
+    let i=9u64
+    if level==APP { put(mut buf,1,dcid,8) }
+    else {
+        put(mut buf,1,1,4);buf[5]=8;put(mut buf,6,dcid,8)
+        buf[14]=8;put(mut buf,15,if r.client { r.cid } else { r.sid },8)
+        if level==FIRST { buf[23]=0;i=26 } else { i=25 }
+        put(mut buf,i-2,(length-i)|16384,2)
+    }
+    put(mut buf,i,n,4)
+    i
+}
+const LIMIT_PN:u64=8388608
+fn seal(mut p:Protection,r:Route,level:u8,frame:[u8],mut buf:[u8])->u64 fails { std.os.Errno } {
+    check(p.width!=0 && p.number<LIMIT_PN && frame.len<=1154)?
+    let n=if level==FIRST { 1200u64 } else { frame.len+(if level==HS { 45u64 } else { 29u64 }) }
+    let at=header(mut buf,r,level,p.number,n)
+    let plain=[0u8;1154]
+    for i:u64 in 0..frame.len { plain[i]=frame[i] }
+    let b=std.bytes.Bytes.new()
+    try { std.crypto.aes_gcm_seal(p.key[..p.width],nonce(p,p.number),buf[..at+4],plain[..n-at-20],mut b)? }
+    catch { _=>fail bad() }
+    p.number+=1
+    for i:u64 in 0..b.len() { buf[at+4+i]=b.view_of()[i] }
+    mask(p,mut buf,at)
+    n
+}
+fn unseal(p:Protection,level:u8,mut buf:[u8],mut body:std.bytes.Bytes)->u64 fails { std.os.Errno } {
+    let at=if level==HS { 25u64 } else if level==FIRST { 26u64 } else { 9u64 }
+    check(p.width!=0 && buf.len>at+20 && (level==APP || get(buf,at-2,2)==16384+buf.len-at))?
+    mask(p,mut buf,at)
+    let num=get(buf,at,4)
+    check(buf[0]==FLAGS[level.to_u64()] && num<LIMIT_PN)?
+    try { std.crypto.aes_gcm_open(p.key[..p.width],nonce(p,num),buf[..at+4],buf[at+4..],mut body)? }
+    catch { _=>fail bad() }
+    num
+}

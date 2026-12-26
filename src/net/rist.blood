@@ -1,0 +1,166 @@
+namespace rb
+// TR-06-1 unicast, separate UDP ports for RTP and RTCP. Dynamic type 96
+// carries a 32-bit serial and ciphertext. Marker + empty body is stream EOF.
+// RBD1 APP adds end-of-burst loss discovery and cumulative delivery credit.
+const WINDOW:u64=32
+const MTU:u64=1200
+const INTERVAL:u64=80
+const NACK:u64=16
+@derive(Copy)
+struct Slot { data:[u8;1200]=[0u8;1200],len:u64=0,at:u64=16 }
+struct Flow {
+    id:u64=0,first:u64=0,next:u64=0,fin:bool=false,
+    slots:[Slot;32]=[Slot {};32]
+}
+fn seq(id:u64,n:u64)->u64 { ((id>>16)+n)&65535 }
+fn header(mut data:[u8],id:u64,n:u64,t:u64,fin:bool) {
+    data[0]=128;data[1]=if fin { 224u8 } else { 96u8 }
+    put(mut data,2,seq(id,n),2)
+    put(mut data,4,t*90+id,4)
+    put(mut data,8,id,4)
+    put(mut data,12,n,4)
+}
+fn incoming(mut f:Flow,p:[u8])->bool {
+    if p.len<16 || p[0]!=128 || p[1]!=(if p.len==16 { 224u8 } else { 96u8 }) { return false }
+    let id=get(p,8,4)&4294967294
+    let n=get(p,12,4)
+    if id==0 || (f.id!=0 && id!=f.id) || n<f.first || n>=f.first+WINDOW || n>=4294967295 ||
+        seq(id,n)!=get(p,2,2) || f.fin { return false }
+    f.id=id
+    let i=n%WINDOW
+    if f.slots[i].len!=0 { return false }
+    for k:u64 in 16..p.len { f.slots[i].data[k]=p[k] }
+    f.slots[i].len=p.len;f.slots[i].at=16
+    if n>=f.next { f.next=n+1 }
+    true
+}
+fn report(mut p:[u8],tx:Flow,rx:Flow)->u64 {
+    put(mut p,0,0x80c90001,4);put(mut p,4,tx.id,4) // empty RR
+    put(mut p,8,0x81ca0004,4);put(mut p,12,tx.id,4)
+    p[16]=1;p[17]=8
+    let hex=b"0123456789abcdef"
+    for i:u64 in 0..8 { p[18+i]=hex[(tx.id>>(28-i*4))&15] }
+    put(mut p,28,0x80cc0005,4);put(mut p,32,tx.id,4)
+    put(mut p,36,0x52424431,4);put(mut p,40,tx.next,4)
+    put(mut p,44,rx.id,4);put(mut p,48,rx.first,4)
+    let gap=rx.first
+    while gap<rx.next && rx.slots[gap%WINDOW].len!=0 { gap+=1 }
+    if gap==rx.next || rx.fin { return 52 }
+    put(mut p,52,0x81cd0003,4);put(mut p,56,tx.id,4)
+    put(mut p,60,rx.id,4);put(mut p,64,seq(rx.id,gap),2)
+    let mask=0u64
+    for i:u64 in 0..16 {
+        let n=gap+1+i
+        if n<rx.next && rx.slots[n%WINDOW].len==0 { mask=mask|(1u64<<i) }
+    }
+    put(mut p,66,mask,2)
+    68
+}
+fn control(mut tx:Flow,mut rx:Flow,p:[u8],repair:bool)->bool needs { Io } fails { std.os.Errno } {
+    if (p.len!=52 && p.len!=68) || get(p,0,4)!=0x80c90001 || get(p,8,4)!=0x81ca0004 ||
+        get(p,16,2)!=264 || get(p,26,2)!=0 || get(p,28,4)!=0x80cc0005 || get(p,36,4)!=0x52424431 { return false }
+    let id=get(p,4,4)
+    if id==0 || id&1!=0 || (rx.id!=0 && rx.id!=id) || get(p,12,4)!=id || get(p,32,4)!=id { return false }
+    let sent=get(p,40,4);let ack=get(p,48,4)
+    if sent>rx.first+WINDOW || ack>tx.next || get(p,44,4)!=tx.id && (ack!=0 || p.len==68) { return false }
+    if p.len==68 && (get(p,52,4)!=0x81cd0003 || get(p,56,4)!=id || get(p,60,4)!=tx.id) { return false }
+    rx.id=id
+    if sent>rx.next { rx.next=sent }
+    if ack>tx.first { tx.first=ack }
+    if p.len!=68 || !repair { return true }
+    let base=get(p,64,2);let bits=get(p,66,2)*2+1
+    for n:u64 in tx.first..tx.next {
+        let delta=(65536+seq(tx.id,n)-base)&65535
+        if delta<=16 && bits&(1u64<<delta)!=0 {
+            let i=n%WINDOW
+            tx.slots[i].data[11]=tx.slots[i].data[11]|1
+            let _=send(NET,tx.slots[i].data[..tx.slots[i].len])?
+        }
+    }
+    true
+}
+fn pump(id:u64) needs { Io } fails { std.os.Errno } {
+    let tx=Flow { id };let rx=Flow {}
+    let p=[0u8;1200];let rtcp=[0u8;68]
+    let blocked=0u64
+    let report_at=0u64;let repair_at=0u64
+    let t=now()?;let peer=t;let progress=t;let finish=0u64
+    loop {
+        let a=if !tx.fin && tx.next-tx.first<WINDOW { READ } else { 0i16 }
+        let idx=rx.first%WINDOW
+        if !rx.fin && rx.slots[idx].len!=0 { a=a|WRITE }
+        wait(a,READ,READ,report_at)?
+        t=now()?
+        if finish!=0 && t>=finish { return }
+        check(t<peer+TIMEOUT && (tx.first==tx.next || t<progress+TIMEOUT))?
+        let ctrl=receive(AUX,mut p,true)?
+        if ctrl>0 {
+            let before=tx.first
+            let valid=control(mut tx,mut rx,p[..ctrl.to_u64()],t>=repair_at)?
+            if tx.first>before { progress=t }
+            if valid && ctrl==68 && t>=repair_at { repair_at=t+NACK }
+            if valid { peer=t }
+        }
+        let packet=receive(NET,mut p,true)?
+        if packet>0 && incoming(mut rx,p[..packet.to_u64()]) { peer=t }
+        let len=rx.slots[idx].len
+        if len!=0 {
+            if blocked==0 { blocked=t+TIMEOUT }
+            check(t<blocked)?
+            if len==16 { rx.fin=true;let _=Io.finish(LOCAL,1)? }
+            else {
+                let start=rx.slots[idx].at
+                let n=send(LOCAL,rx.slots[idx].data[start..len])?
+                rx.slots[idx].at+=n
+            }
+            if rx.slots[idx].at==len {
+                rx.slots[idx].len=0;rx.first+=1;blocked=0
+                if rx.fin || rx.first%16==0 { report_at=t }
+            }
+        }
+        if a&READ!=0 {
+            let i=tx.next%WINDOW
+            let n=receive(LOCAL,mut tx.slots[i].data[16..],false)?
+            if n>=0 {
+                check(tx.next<4294967295)?
+                tx.fin=n==0
+                header(mut tx.slots[i].data,id,tx.next,t,tx.fin)
+                tx.slots[i].len=16+n.to_u64()
+                let _=send(NET,tx.slots[i].data[..16+n.to_u64()])?
+                if tx.next==tx.first { progress=t }
+                tx.next+=1
+                if tx.fin || tx.next-tx.first==WINDOW { report_at=t }
+            }
+        }
+        if t>=report_at {
+            let n=report(mut rtcp,tx,rx)
+            let _=send(AUX,rtcp[..n])?
+            report_at=t+INTERVAL
+        }
+        if tx.fin && tx.first==tx.next && rx.fin && finish==0 { finish=t+4*INTERVAL }
+    }
+}
+fn run(client:bool) needs { KeyOS,Io,std.os.Libc } fails { std.os.Errno } {
+    socket(NET,2,17)?;socket(AUX,2,17)?
+    let seed=[0u8;4]
+    let _=KeyOS.random(mut seed)?
+    let id=(get(seed,0,4)&4294967292)+(if client { 2u64 } else { 0u64 })
+    check(id!=0)?
+    pump(id)?
+}
+test "sequence rollover, ordered credit, duplicate suppression and generic NACK" {
+    let p=[0u8;68];let rx=Flow {};let tx=Flow { id:2 }
+    header(mut p,0xffff0010,1,100,false)
+    assert get(p,2,2)==0
+    assert incoming(mut rx,p)
+    assert !incoming(mut rx,p)
+    assert report(mut p,tx,rx)==68 && get(p,64,2)==65535 && get(p,66,2)==0
+}
+fn counterexample()->u64 {
+    for base:u64 in 65504..65537 {
+        for i:u64 in 0..WINDOW {
+            if (65536+seq(2,base+i)-seq(2,base))&65535!=i || (base+i)%WINDOW!=(base%WINDOW+i)%WINDOW { return base }
+        }
+    }
+    0
+}

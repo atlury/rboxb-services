@@ -1,0 +1,130 @@
+namespace rb
+// Linux HomaModule 05b66328, little-endian LP64. The two peers bind
+// separate server ports and may initiate one RPC each concurrently.
+const HOMA:u32=146
+const REGION:u64=18874368 // lazy VM for up to 256 CPU IDs plus two maximal messages
+const PAGE:u64=65536
+const TX:u64=256
+const MAX_RPC:u64=16384
+const MAP_SIZE:u64=REGION+TX+MAX_RPC
+@repr(C)
+struct Buffer { base:u64,size:u64 }
+@repr(C)
+struct Message {
+    name:u64,namelen:u32=16,pad:u32=0,vec:u64=0,count:u64=0,
+    control:u64,len:u64,flags:i32=0,pad2:i32=0
+}
+extern service Homa {
+    fn map(addr:u64,size:u64,prot:i32,flags:i32,fd:i32,off:u64)->u64 = "mmap"
+    fn release(addr:u64,size:u64)->i32 = "munmap"
+    fn close(fd:i32)->i32 = "close"
+    fn setup(fd:i32,level:i32,id:i32,pool:Buffer,len:u32)->i32 fails { std.os.Errno } = "setsockopt"
+    fn copy_out(dst:u64,src:[u8])->u64 = "memcpy"
+    fn copy_in(@ptr mut dst:[u8],src:u64,n:u64)->u64 = "memmove"
+    fn request(fd:i32,msg:Message,flags:i32)->i64 fails { std.os.Errno } = "sendmsg"
+    fn result(fd:i32,mut msg:Message,flags:i32)->i64 fails { std.os.Errno } = "recvmsg"
+}
+fn little(mut b:[u8],i:u64,n:u64,x:u64) {
+    for j:u64 in 0..n { b[i+j]=((x>>(8*j))&255).to_u8() }
+}
+fn page_ok(off:u64,n:u64)->bool {
+    off<REGION && n>=8 && n<=MAX_RPC && n<=REGION-off && n<=PAGE-off%PAGE
+}
+fn load(mut dst:[u8],addr:u64) needs { Homa } { let _=Homa.copy_in(mut dst,addr,dst.len) }
+fn rpc(base:u64,peer:[u8],payload:[u8],id:u64,cookie:u64,end:u64)->u64 needs { Homa,Io } fails { std.os.Errno } {
+    check(payload.len>=8 && payload.len<=MAX_RPC)?
+    let s=base+REGION
+    // sockaddr_in, iovec, homa_sendmsg_args, id_out. Each lies outside
+    // the registered receive area and persists across the synchronous call.
+    let b=[0u8;72]
+    for i:u64 in 0..16 { b[i]=peer[i] }
+    little(mut b,16,8,s+TX);little(mut b,24,8,payload.len)
+    little(mut b,32,8,id);little(mut b,40,8,cookie)
+    if id==0 { little(mut b,48,8,s+64) }
+    let _=Homa.copy_out(s,b);let _=Homa.copy_out(s+TX,payload)
+    let m=Message { name:s,vec:s+16,count:1,control:s+32,len:32 }
+    loop {
+        check(now()?<end)?
+        let n=try { Homa.request(NET,m,DONTWAIT|NOSIGNAL)? } catch {
+            std.os.Errno { code }=>{ if retry(code) { wait(0,WRITE,0,end)?;continue };fail std.os.Errno { code } },
+        }
+        check(n==payload.len.to_i64())?
+        if id!=0 { return 0 }
+        load(mut b[..8],s+64)
+        let out=std.bytes.load_u64_le(b,0)
+        check(out!=0 && out&1==0)?
+        return out
+    }
+}
+fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
+    let buf=[0u8;16384]
+    let args=[0u8;104]
+    let s=base+REGION
+    let seq=0u64;let expected=1u64;let pending=0u64
+    let eof=false;let done=false
+    let end=now()?+TIMEOUT
+    while !eof || !done || pending!=0 {
+        let local=if pending==0 && !eof { READ } else { 0i16 }
+        wait(local,READ,0,end)?
+        check(now()?<end)?
+        if local!=0 {
+            let n=receive(LOCAL,mut buf[8..],false)?
+            if n>=0 {
+                seq+=1;check(seq<=4294967295)?
+                put(mut buf,0,seq,8);eof=n==0
+                pending=rpc(base,peer,buf[..8+n.to_u64()],0,seq,end)?
+            }
+        }
+        // Return the preceding receive page exactly once, including on EAGAIN.
+        let _=Homa.copy_out(s,args)
+        let m=Message { name:s,control:s+16,len:88 }
+        let n=try { Homa.result(NET,mut m,DONTWAIT)? } catch {
+            std.os.Errno { code }=>{ if retry(code) { args=[0u8;104];continue };fail std.os.Errno { code } },
+        }
+        load(mut args,s)
+        check(n>=8 && m.namelen==16 && std.bytes.eq(args[..8],peer[..8]) && std.bytes.load_u32_le(args,32)==1)?
+        let off=std.bytes.load_u32_le(args,40).to_u64()
+        check(page_ok(off,n.to_u64()))?
+        load(mut buf[..n.to_u64()],base+off)
+        let id=std.bytes.load_u64_le(args,16);let cookie=std.bytes.load_u64_le(args,24)
+        args=[0u8;104];little(mut args,32,4,1);little(mut args,40,4,off)
+        if id&1==0 {
+            check(id!=0 && id==pending && cookie==seq && n==8 && get(buf,0,8)==seq)?
+            pending=0
+        } else {
+            check(!done && cookie==0 && get(buf,0,8)==expected)?
+            expected+=1
+            if n==8 { done=true;let _=Io.finish(LOCAL,1)? }
+            let i=8u64
+            while i<n.to_u64() {
+                wait(WRITE,0,0,end)?;check(now()?<end)?
+                i+=send(LOCAL,buf[i..n.to_u64()])?
+            }
+            let _=rpc(base,peer,buf[..8],id,0,end)?
+        }
+        end=now()?+TIMEOUT
+    }
+}
+fn run(client:bool) needs { Homa,Io,std.os.Libc } fails { std.os.Errno } {
+    socket(NET,2,HOMA)?
+    check(option(NET,39)?==2 && option(AUX,39)?==1 && option(AUX,3)?==5)?
+    let peer=[0u8;16]
+    check(receive(AUX,mut peer,true)?==16 && peer[0]==2 && peer[1]==0 && get(peer,2,2)>0 && get(peer,2,2)<32768)?
+    let base=Homa.map(0,MAP_SIZE,3,34,-1,0)
+    check(base!=0 && base<=std.u64.MAX-MAP_SIZE)?
+    defer { let _=Homa.release(base,MAP_SIZE) }
+    defer { let _=Homa.close(NET) }
+    let _=Homa.setup(NET,146,10,Buffer { base,size:REGION },16)?
+    pump(base,peer)?
+}
+test "page fragments cannot span the end of the Homa receive region" {
+    assert page_ok(REGION-8,8) && !page_ok(REGION-7,8) && !page_ok(0,7)
+    for n:u64 in 8..16386 { assert page_ok(PAGE-n,n)==(n<=MAX_RPC) }
+}
+fn counterexample()->u64 {
+    if page_ok(REGION,8) || page_ok(0,MAX_RPC+1) || TX<104 || TX+MAX_RPC>MAP_SIZE-REGION { return 1 }
+    for i:u64 in 1..1025 {
+        if page_ok(REGION-i,8)!=(i>=8) || page_ok(PAGE-i,8)!=(i>=8) { return i }
+    }
+    0
+}

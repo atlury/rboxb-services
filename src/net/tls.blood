@@ -1,0 +1,117 @@
+namespace rb
+// One canonical TLS 1.3 profile. Rebuild the peer's entire flight from
+// the allowed fields and compare it byte-for-byte before deriving traffic keys.
+struct Route { client:bool,original:u64=0,cid:u64=0,sid:u64=0 }
+struct Epoch { tx:Protection=Protection {},rx:Protection=Protection {} }
+fn retire(mut keys:Epoch) { wipe(mut keys.tx);wipe(mut keys.rx) }
+fn field(mut b:std.bytes.Bytes,id:u16,d:[u8]) {
+    b.push_u16_be(id);b.push_u16_be(d.len.to_u16());b.push_bytes(d)
+}
+fn message(mut transcript:std.bytes.Bytes,kind:u8,body:[u8]) {
+    transcript.push_byte(kind);transcript.push_u24_be(body.len.to_u32());transcript.push_bytes(body)
+}
+fn extensions(mut ext:std.bytes.Bytes,r:Route,client:bool) {
+    field(mut ext,16,b"\0\x06\x05rbd/1")
+    let raw:[u8]=if client { b"\x01\x02" } else { b"\x02" }
+    field(mut ext,19,raw);field(mut ext,20,raw)
+    let q=std.bytes.Bytes.new()
+    if !client { q.push_bytes(b"\x00\x08");q.push_u64_be(r.original) }
+    q.push_bytes(b"\x0f\x08");q.push_u64_be(if client { r.cid } else { r.sid })
+    // 256 MiB credit per direction on one bidirectional stream, no migration.
+    for id:u8 in 4..7 { q.push_byte(id);q.push_byte(4);q.push_u32_be(0x90000000) }
+    q.push_bytes(b"\x08\x01\x01\x0c\0\x01\x02\x7a\x98")
+    field(mut ext,57,q.view_of())
+}
+fn hello(mut tr:std.bytes.Bytes,r:Route,client:bool,random:[u8],share:[u8]) {
+    let e=std.bytes.Bytes.new();let b=std.bytes.Bytes.new()
+    b.push_u16_be(0x0303);b.push_bytes(random);b.push_byte(0)
+    if client {
+        b.push_bytes(b"\0\x02\x13\x02\x01\0")
+        field(mut e,43,b"\x02\x03\x04")
+        field(mut e,10,b"\0\x02\x02\x01")
+        field(mut e,13,b"\0\x02\x09\x05")
+        extensions(mut e,r,true)
+    } else { b.push_bytes(b"\x13\x02\0");field(mut e,43,b"\x03\x04") }
+    let k=std.bytes.Bytes.new()
+    if client { k.push_u16_be(1188) }
+    field(mut k,513,share)
+    field(mut e,51,k.view_of())
+    b.push_u16_be(e.len().to_u16());b.push_bytes(e.view_of())
+    message(mut tr,if client { 1u8 } else { 2u8 },b.view_of())
+}
+fn peer_hello(mut tr:std.bytes.Bytes,r:Route,flight:[u8],mut share:[u8]) fails { std.os.Errno } {
+    check(flight.len>=38+share.len)?
+    for i:u64 in 0..share.len { share[i]=flight[flight.len-share.len+i] }
+    let start=tr.len()
+    hello(mut tr,r,!r.client,flight[6..38],share)
+    check(std.bytes.eq(flight,tr.view_of()[start..]))?
+}
+fn both(mut keys:Epoch,r:Route,secret:[u8],hash:[u8],hs:bool,mut c:[u8;48],mut s:[u8;48]) fails { std.os.Errno } {
+    expand(secret,if hs { b"c hs traffic" } else { b"c ap traffic" },hash,mut c)?
+    expand(secret,if hs { b"s hs traffic" } else { b"s ap traffic" },hash,mut s)?
+    if r.client { protect(mut keys.tx,c)?;protect(mut keys.rx,s)? }
+    else { protect(mut keys.tx,s)?;protect(mut keys.rx,c)? }
+}
+fn derive_next(previous:[u8],input:[u8])->[u8;48] fails { std.os.Errno } {
+    let d=[0u8;48];defer std.mem.volatile_zero(mut d)
+    expand(previous,b"derived",std.crypto.sha384(b""),mut d)?
+    std.crypto.hkdf_sha384_extract(d,input)
+}
+fn auth_prefix(mut tr:std.bytes.Bytes,r:Route,client:bool,pk:[u8]) {
+    if !client {
+        let e=std.bytes.Bytes.new();extensions(mut e,r,false)
+        let b=std.bytes.Bytes.new();b.push_u16_be(e.len().to_u16());b.push_bytes(e.view_of())
+        message(mut tr,8,b.view_of())
+        message(mut tr,13,b"\0\0\x08\0\x0d\0\x04\0\x02\x09\x05")
+    }
+    let entry=std.bytes.Bytes.new()
+    // RFC 7250 raw SubjectPublicKeyInfo, id-ml-dsa-65, no parameters.
+    entry.push_bytes(b"\x30\x82\x07\xb2\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x03\x12\x03\x82\x07\xa1\0")
+    entry.push_bytes(pk)
+    let cert=std.bytes.Bytes.new()
+    cert.push_byte(0);cert.push_u24_be((entry.len()+5).to_u32())
+    cert.push_u24_be(entry.len().to_u32());cert.push_bytes(entry.view_of());cert.push_u16_be(0)
+    message(mut tr,11,cert.view_of())
+}
+fn signed_input(tr:[u8],client:bool)->std.bytes.Bytes {
+    let b=std.bytes.Bytes.new()
+    b.resize(64,32)
+    b.push_bytes(if client { b"TLS 1.3, client CertificateVerify\0" } else { b"TLS 1.3, server CertificateVerify\0" })
+    b.push_bytes(std.crypto.sha384(tr))
+    b
+}
+fn auth_end(mut tr:std.bytes.Bytes,traffic:[u8],sig:[u8]) fails { std.os.Errno } {
+    let verify=std.bytes.Bytes.new();field(mut verify,0x0905,sig)
+    message(mut tr,15,verify.view_of())
+    let key=[0u8;48];defer std.mem.volatile_zero(mut key)
+    expand(traffic,b"finished",b"",mut key)?
+    message(mut tr,20,std.crypto.hmac_sha384(key,std.crypto.sha384(tr.view_of())))
+}
+fn write_auth(mut tr:std.bytes.Bytes,r:Route,traffic:[u8],local:DsaKeyPair) needs { KeyOS } fails { std.os.Errno } {
+    auth_prefix(mut tr,r,r.client,local.pk)
+    let data=signed_input(tr.view_of(),r.client)
+    let sig=sign_checked(local,data.view_of())?
+    auth_end(mut tr,traffic,sig)?
+}
+fn read_auth(mut tr:std.bytes.Bytes,r:Route,traffic:[u8],peer:[u8;1952],flight:[u8]) fails { std.os.Errno } {
+    let start=tr.len()
+    auth_prefix(mut tr,r,!r.client,peer)
+    let pos=tr.len()-start+8
+    check(flight.len==pos+3309+52)?
+    let sig=[0u8;3309]
+    for i:u64 in 0..3309 { sig[i]=flight[pos+i] }
+    let data=signed_input(tr.view_of(),!r.client)
+    check(mldsa65_verify(peer,data.view_of(),sig))?
+    auth_end(mut tr,traffic,sig)?
+    check(std.crypto.ct_eq(flight,tr.view_of()[start..]))?
+}
+test "fixed TLS hello rejects a changed group or transport parameter" {
+    let r=Route { client:false,cid:2,sid:3,original:1 }
+    let tr=std.bytes.Bytes.new();let share=[0u8;1184]
+    hello(mut tr,r,true,[1u8;32],share)
+    let tmp=std.bytes.Bytes.new()
+    try { peer_hello(mut tmp,r,tr.view_of(),mut share)? } catch { _=>assert false }
+    tr.put_u16_be(tr.len()-1188,4588)
+    let rejected=try { peer_hello(mut tmp,r,tr.view_of(),mut share)?;false } catch { _=>true }
+    assert rejected
+}

@@ -1,0 +1,105 @@
+namespace rb
+// One private Unix stream (3) carries rbd-stream's authenticated SSH session.
+// The launcher owns addressing. No bind, connect, path lookup or key files.
+@derive(Copy)
+@repr(C)
+struct Watch { fd:i32,events:i16,ready:i16=0 }
+@repr(C)
+struct Interests { local:Watch,net:Watch,aux:Watch }
+extern service KeyOS {
+    fn random(mut bytes:[u8])->i32 fails { std.os.Errno } = "getentropy"
+}
+extern service Io {
+    fn control(op:i32,...a:u64,b:u64,c:u64,d:u64)->i32 fails { std.os.Errno } = "prctl"
+    fn user()->u32 = "geteuid"
+    fn time(clock:i32,mut ts:std.os.Timespec)->i32 fails { std.os.Errno } = "clock_gettime"
+    fn poll(mut items:Interests,count:u64,ms:i32)->i32 fails { std.os.Errno } = "poll"
+    fn receive(fd:i32,mut bytes:[u8],flags:i32)->i64 fails { std.os.Errno } = "recv"
+    fn send(fd:i32,bytes:[u8],flags:i32)->i64 fails { std.os.Errno } = "send"
+    fn finish(fd:i32,how:i32)->i32 fails { std.os.Errno } = "shutdown"
+}
+const DONTWAIT:i32=64
+const TRUNC:i32=32
+const NOSIGNAL:i32=16384
+const READ:i16=1
+const WRITE:i16=4
+const LOCAL:i32=3
+const NET:i32=4
+const AUX:i32=5
+const TIMEOUT:u64=15000
+fn bad()->std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
+fn check(ok:bool) fails { std.os.Errno } { if !ok { fail bad() } }
+fn retry(c:i32)->bool { c==std.os.EINTR || c==std.os.EAGAIN }
+fn now()->u64 needs { Io } fails { std.os.Errno } {
+    let ts=std.os.Timespec { sec:0,nsec:0 }
+    let _=Io.time(std.os.CLOCK_MONOTONIC,mut ts)?
+    check(ts.sec>=0 && ts.sec<=8589934591 && ts.nsec>=0 && ts.nsec<1000000000)?
+    ts.sec.to_u64()*1000+ts.nsec.to_u64()/1000000
+}
+fn watch(fd:i32,events:i16)->Watch { Watch { fd:if events==0 { -1 } else { fd },events } }
+fn wait(a:i16,b:i16,c:i16,until:u64) needs { Io } fails { std.os.Errno } {
+    let t=now()?
+    if t>=until { return }
+    let items=Interests { local:watch(LOCAL,a),net:watch(NET,b),aux:watch(AUX,c) }
+    let _=try { Io.poll(mut items,3,(until-t).to_i32())? } catch {
+        std.os.Errno { code }=>{ if retry(code) { return };fail std.os.Errno { code } },
+    }
+    check((items.local.ready|items.net.ready|items.aux.ready)&32==0)?
+}
+fn receive(fd:i32,mut buf:[u8],packet:bool)->i64 needs { Io } fails { std.os.Errno } {
+    let n=try { Io.receive(fd,mut buf,if packet { DONTWAIT|TRUNC } else { DONTWAIT })? } catch {
+        std.os.Errno { code }=>{ if retry(code) { return -1 };fail std.os.Errno { code } },
+    }
+    if packet && n>buf.len.to_i64() { return -1 }
+    check(n>=0 && n.to_u64()<=buf.len)?
+    n
+}
+fn send(fd:i32,data:[u8])->u64 needs { Io } fails { std.os.Errno } {
+    let n=try { Io.send(fd,data,DONTWAIT|NOSIGNAL)? } catch {
+        std.os.Errno { code }=>{ if retry(code) { return 0 };fail std.os.Errno { code } },
+    }
+    check(n>0 && n.to_u64()<=data.len)?
+    n.to_u64()
+}
+fn option(fd:i32,key:i32)->u32 needs { std.os.Libc } fails { std.os.Errno } {
+    let value=std.os.SockValue { bytes:[0u8;128] }
+    let size=std.os.SockLen { len:4 }
+    let _=std.os.Libc.getsockopt(fd,std.os.SOL_SOCKET,key,mut value,mut size)?
+    check(size.len==4)?
+    std.os.SockValue.load_u32_le(value,0)
+}
+fn socket(fd:i32,kind:u32,protocol:u32) needs { std.os.Libc } fails { std.os.Errno } {
+    let family=option(fd,39)? // SO_DOMAIN
+    check(if fd==LOCAL { family==1 } else { family==2 || family==10 })?
+    check(option(fd,3)?==kind && option(fd,38)?==protocol)? // SO_TYPE, SO_PROTOCOL
+}
+fn put(mut data:[u8],at:u64,x:u64,n:u64) {
+    for i:u64 in 0..n { data[at+n-1-i]=((x>>(i*8))&255).to_u8() }
+}
+fn get(data:[u8],at:u64,n:u64)->u64 {
+    let x=0u64
+    for i:u64 in 0..n { x=(x<<8)|data[at+i].to_u64() }
+    x
+}
+// Refuse a build if a finite domain check returns a counterexample.
+type Verified = u64 where self == 0
+const VERIFIED:Verified=Verified(counterexample())
+pub fn main()->u8 needs { std.os.Libc,std.sys.Env } {
+    let _=VERIFIED
+    let args=std.os.args_bytes()
+    if args.len()!=1 { return 2 }
+    let mode=args[0].view_of()
+    if std.bytes.eq(mode,b"--help") { return 0 }
+    let client=std.bytes.eq(mode,b"client")
+    if !client && !std.bytes.eq(mode,b"server") { return 2 }
+    provide { Io,KeyOS } {
+        if Io.user()==0 { return 1 }
+        try {
+            let _=Io.control(38,1,0,0,0)? // PR_SET_NO_NEW_PRIVS
+            let _=Io.control(4,0,0,0,0)? // PR_SET_DUMPABLE
+            socket(LOCAL,1,0)?
+            run(client)?
+            0u8
+        } catch { _=>1u8 }
+    }
+}

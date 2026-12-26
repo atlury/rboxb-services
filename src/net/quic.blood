@@ -1,0 +1,270 @@
+namespace rb
+// Single connected tuple, three separate packet number spaces. One
+// outstanding segment in each direction bounds memory and congestion.
+struct Channel {
+    r:Route,first:Epoch=Epoch {},hs:Epoch=Epoch {},app:Epoch=Epoch {},
+    hello:std.bytes.Bytes,auth:std.bytes.Bytes,
+    validated:bool=false,credit:u64=0,confirmed:bool=false,deadline:u64,
+    waiting:bool=false,level:u8=0,pn:u64=0,
+    pending:[u8;1100]=[0u8;1100],used:u64=0,accepted:u64=0,reply:u64=0,
+    offset:u64=0,finished:bool=false,started:bool=false
+}
+fn transmit(mut c:Channel,level:u8,frame:[u8],track:bool) needs { Io } fails { std.os.Errno } {
+    let buf=[0u8;1200]
+    let n=0u64;let next=0u64
+    if level==FIRST { n=seal(mut c.first.tx,c.r,level,frame,mut buf)?;next=c.first.tx.number }
+    else if level==HS { n=seal(mut c.hs.tx,c.r,level,frame,mut buf)?;next=c.hs.tx.number }
+    else { n=seal(mut c.app.tx,c.r,level,frame,mut buf)?;next=c.app.tx.number }
+    if track { c.waiting=true;c.level=level;c.pn=next-1 }
+    if !c.r.client && !c.validated {
+        if c.credit<n { return }
+        c.credit-=n
+    }
+    let _=send(NET,buf[..n])?
+}
+fn ack(mut c:Channel,level:u8,pn:u64) needs { Io } fails { std.os.Errno } {
+    let reply=std.bytes.Bytes.new()
+    reply.push_byte(2);vi(mut reply,pn)?;reply.push_bytes(b"\0\0\0")
+    transmit(mut c,level,reply.view_of(),false)?
+}
+fn padding(data:[u8])->bool { for b in data { if b!=0 { return false } };true }
+fn accept_crypto(mut stored:std.bytes.Bytes,at:u64,part:[u8]) fails { std.os.Errno } {
+    check(part.len>0 && at<=stored.len() && at+part.len<=8192)?
+    if at==stored.len() { stored.push_bytes(part) }
+    else { check(at+part.len<=stored.len() && std.bytes.eq(stored.view_of()[at..at+part.len],part))? }
+}
+fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.Errno } {
+    let pos=1u64
+    if data[0]==2 {
+        let got=var(data,mut pos)?
+        check(data.len>=pos+3 && padding(data[pos..]))?
+        if c.waiting && c.level==level && c.pn==got { c.waiting=false }
+        return
+    }
+    if data[0]==6 && level!=APP {
+        let at=var(data,mut pos)?;let n=var(data,mut pos)?
+        check(n<=data.len-pos && padding(data[pos+n..]))?
+        if level==FIRST { accept_crypto(mut c.hello,at,data[pos..pos+n])? }
+        else { accept_crypto(mut c.auth,at,data[pos..pos+n])? }
+    } else if data[0]==30 && level==APP && c.r.client && data.len==1 { c.confirmed=true }
+    else if data[0]==1 && data.len==1 && level==HS { c.validated=true }
+    else if (data[0]==14 || data[0]==15) && level==APP {
+        check(c.confirmed && var(data,mut pos)?==0)?
+        let at=var(data,mut pos)?;let n=var(data,mut pos)?
+        check(n==data.len-pos && at+n<=268435456 && at<=c.offset)?
+        if at==c.offset && !c.finished {
+            if n>0 {
+                check(n<=1100 && data[0]==14)?
+                if c.used==0 {
+                    for i:u64 in 0..n { c.pending[i]=data[pos+i] }
+                    c.used=n
+                } else { check(std.bytes.eq(c.pending[..c.used],data[pos..]))? }
+                c.reply=pn
+                return
+            }
+            check(c.used==0)?
+            c.started=true
+            if data[0]==15 { c.finished=true;let _=Io.finish(LOCAL,1)? }
+        } else { check(at+n<=c.offset)? }
+    } else { fail bad() }
+    ack(mut c,level,pn)?
+}
+fn incoming(mut c:Channel,mut buf:[u8]) needs { Io } fails { std.os.Errno } {
+    let h=try { parse_packet_header(buf,8)? } catch { _=>return }
+    if !h.fixed_bit || h.dcid.len()!=8 { return }
+    let level=APP
+    let dst=0u64;let src=0u64
+    if h.kind is .Short { dst=get(buf,1,8) }
+    else {
+        if h.version!=1 || h.scid.len()!=8 || h.token_len!=0 { return }
+        if h.kind is .Initial { if buf.len!=1200 || h.token_offset!=24 { return };level=FIRST }
+        else if h.kind is .Handshake { level=HS }
+        else { return }
+        dst=get(buf,6,8);src=get(buf,15,8)
+        if src==0 { return }
+    }
+    if c.r.client {
+        if dst!=c.r.cid || level!=APP && c.r.sid!=0 && c.r.sid!=src { return }
+    } else if c.r.cid==0 {
+        if level!=FIRST || dst==0 { return }
+        initial(mut c.first.rx,buf[6..14],true)?
+    } else if (level!=APP && c.r.cid!=src) || (dst!=c.r.sid && !(level==FIRST && dst==c.r.original)) { return }
+    let body=std.bytes.Bytes.new()
+    let pn=try {
+        if level==FIRST { unseal(c.first.rx,level,mut buf,mut body)? }
+        else if level==HS { unseal(c.hs.rx,level,mut buf,mut body)? }
+        else { unseal(c.app.rx,level,mut buf,mut body)? }
+    } catch { _=>return }
+    if c.r.sid==0 { c.r.sid=src }
+    if c.r.cid==0 { c.r.cid=src;c.r.original=dst;initial(mut c.first.tx,buf[6..14],false)? }
+    if !c.validated {
+        if level!=FIRST { c.validated=true }
+        else { c.credit+=3*buf.len }
+    }
+    process(mut c,level,pn,body.view_of())?
+}
+fn step(mut c:Channel,local:i16,until:u64) needs { Io } fails { std.os.Errno } {
+    wait(if c.used==0 { local } else { local|WRITE },READ,0,until)?
+    if c.used>0 {
+        let n=send(LOCAL,c.pending[c.accepted..c.used])?
+        c.accepted+=n
+        if c.accepted==c.used {
+            c.offset+=c.used;c.used=0;c.accepted=0;c.started=true
+            ack(mut c,APP,c.reply)?
+        }
+    }
+    check(now()?<c.deadline)?
+    let buf=[0u8;1200]
+    let n=receive(NET,mut buf,true)?
+    if n>0 { incoming(mut c,mut buf[..n.to_u64()])? }
+}
+fn reliable(mut c:Channel,level:u8,frame:[u8]) needs { Io } fails { std.os.Errno } {
+    let delay=200u64
+    loop {
+        transmit(mut c,level,frame,true)?
+        let end=now()?+delay
+        while c.waiting && now()?<end { step(mut c,0,if end<c.deadline { end } else { c.deadline })? }
+        if !c.waiting { return }
+        if delay<3200 { delay*=2 }
+    }
+}
+fn send_crypto(mut c:Channel,level:u8,data:[u8]) needs { Io } fails { std.os.Errno } {
+    let at=0u64
+    while at<data.len {
+        let n=if data.len-at>1100 { 1100u64 } else { data.len-at }
+        let frame=std.bytes.Bytes.new()
+        frame.push_byte(6);vi(mut frame,at)?;vi(mut frame,n)?
+        frame.push_bytes(data[at..at+n])
+        reliable(mut c,level,frame.view_of())?
+        at+=n
+    }
+}
+fn complete(data:[u8],last:u8)->bool fails { std.os.Errno } {
+    let i=0u64
+    while data.len-i>=4 {
+        let n=get(data,i+1,3)
+        check(n<=8188)?
+        if data.len-i<4+n { return false }
+        if data[i]==last { check(i+4+n==data.len)?;return true }
+        i+=4+n
+    }
+    false
+}
+fn exchange(mut c:Channel,local:DsaKeyPair,pin:[u8;1952]) needs { KeyOS,Io } fails { std.os.Errno } {
+    let tr=std.bytes.Bytes.new()
+    let random=[0u8;32];let _=KeyOS.random(mut random)?
+    let secret=[0u8;32];defer std.mem.volatile_zero(mut secret)
+    if c.r.client {
+        let d=[0u8;32];let z=[0u8;32]
+        defer std.mem.volatile_zero(mut d);defer std.mem.volatile_zero(mut z)
+        let _=KeyOS.random(mut d)?;let _=KeyOS.random(mut z)?
+        let kp=kem_keygen(d,z);defer std.mem.volatile_zero(mut kp.dk)
+        let id=[0u8;8];put(mut id,0,c.r.original,8)
+        initial(mut c.first.tx,id,true)?;initial(mut c.first.rx,id,false)?
+        hello(mut tr,c.r,true,random,kp.ek)
+        send_crypto(mut c,FIRST,tr.view_of())?
+        while !complete(c.hello.view_of(),2)? { step(mut c,0,c.deadline)? }
+        let ct=[0u8;1088]
+        peer_hello(mut tr,c.r,c.hello.view_of(),mut ct)?
+        secret=kem_decaps(kp.dk,ct)?
+    } else {
+        while !complete(c.hello.view_of(),1)? { step(mut c,0,c.deadline)? }
+        let ek=[0u8;1184]
+        peer_hello(mut tr,c.r,c.hello.view_of(),mut ek)?
+        let ct=encapsulate(ek,mut secret)?
+        let start=tr.len()
+        hello(mut tr,c.r,false,random,ct)
+        send_crypto(mut c,FIRST,tr.view_of()[start..])?
+    }
+    let zero=[0u8;48]
+    let hs=derive_next(std.crypto.hkdf_sha384_extract(zero,zero),secret)?
+    defer std.mem.volatile_zero(mut hs)
+    let master=derive_next(hs,zero)?;defer std.mem.volatile_zero(mut master)
+    let ch=[0u8;48];let sh=[0u8;48]
+    defer std.mem.volatile_zero(mut ch);defer std.mem.volatile_zero(mut sh)
+    both(mut c.hs,c.r,hs,std.crypto.sha384(tr.view_of()),true,mut ch,mut sh)?
+    if c.r.client {
+        reliable(mut c,HS,b"\x01")?
+        while !complete(c.auth.view_of(),20)? { step(mut c,0,c.deadline)? }
+        read_auth(mut tr,c.r,sh,pin,c.auth.view_of())?
+    } else {
+        while !c.validated { step(mut c,0,c.deadline)? }
+        let start=tr.len()
+        write_auth(mut tr,c.r,sh,local)?
+        send_crypto(mut c,HS,tr.view_of()[start..])?
+    }
+    let server_finished=std.crypto.sha384(tr.view_of())
+    if c.r.client {
+        let start=tr.len()
+        write_auth(mut tr,c.r,ch,local)?
+        send_crypto(mut c,HS,tr.view_of()[start..])?
+    } else {
+        while !complete(c.auth.view_of(),20)? { step(mut c,0,c.deadline)? }
+        read_auth(mut tr,c.r,ch,pin,c.auth.view_of())?
+    }
+    both(mut c.app,c.r,master,server_finished,false,mut ch,mut sh)?
+    if c.r.client {
+        while !c.confirmed { step(mut c,0,c.deadline)? }
+    } else {
+        c.confirmed=true
+        reliable(mut c,APP,b"\x1e")?
+    }
+    retire(mut c.first);retire(mut c.hs)
+}
+fn pump(mut c:Channel) needs { Io } fails { std.os.Errno } {
+    let sent=0u64;let eof=false;let buf=[0u8;1100]
+    c.deadline=now()?+TIMEOUT
+    // Open client stream zero even for a server-first application.
+    if c.r.client { reliable(mut c,APP,b"\x0e\0\0\0")? }
+    while !eof || !c.finished {
+        let pos=c.offset
+        let enabled=(!eof && (c.r.client || c.started))
+        step(mut c,if enabled { READ } else { 0i16 },c.deadline)?
+        if c.offset!=pos { c.deadline=now()?+TIMEOUT }
+        if enabled {
+            let n=receive(LOCAL,mut buf,false)?
+            if n>=0 {
+                eof=n==0
+                let frame=std.bytes.Bytes.new()
+                frame.push_byte(if eof { 15u8 } else { 14u8 });frame.push_byte(0)
+                vi(mut frame,sent)?;vi(mut frame,n.to_u64())?
+                frame.push_bytes(buf[..n.to_u64()])
+                sent+=n.to_u64();check(sent<=268435456)?
+                reliable(mut c,APP,frame.view_of())?
+                c.deadline=now()?+TIMEOUT
+            }
+        }
+    }
+    let end=now()?+1400
+    while now()?<end { step(mut c,0,end)? }
+}
+fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {
+    socket(NET,2,17)?
+    check(option(AUX,39)?==1 && option(AUX,3)?==5)?
+    let keys=[0u8;1984];defer std.mem.volatile_zero(mut keys)
+    check(receive(AUX,mut keys,true)?==1984)?
+    let local=DsaKeyPair {};defer std.mem.volatile_zero(mut local.sk)
+    let pin=[0u8;1952];let seed=[0u8;32];defer std.mem.volatile_zero(mut seed)
+    for i:u64 in 0..32 { seed[i]=keys[i] }
+    for i:u64 in 0..1952 { pin[i]=keys[32+i] }
+    mldsa65_keygen(seed,mut local)
+    check(!padding(seed) && !padding(pin) && !std.crypto.ct_eq(pin,local.pk))?
+    let ids=[0u8;16];let _=KeyOS.random(mut ids)?
+    let a=get(ids,0,8);let b=get(ids,8,8)
+    check(a!=0 && b!=0 && a!=b)?
+    let r=Route { client }
+    if client { r.cid=a;r.original=b } else { r.sid=a }
+    let c=Channel { r,hello:std.bytes.Bytes.new(),auth:std.bytes.Bytes.new(),deadline:now()?+TIMEOUT }
+    defer retire(mut c.first);defer retire(mut c.hs);defer retire(mut c.app)
+    exchange(mut c,local,pin)?
+    std.mem.volatile_zero(mut local.sk);std.mem.volatile_zero(mut seed);std.mem.volatile_zero(mut keys)
+    pump(mut c)?
+}
+fn counterexample()->u64 {
+    // Four-octet packet number, authentication tag, largest offset,
+    // length and frame type all fit the minimum QUIC datagram budget.
+    for n:u64 in 0..1101 {
+        if n+46+1+1+4+2>1200 || n+46+1+2+2>1200 { return n+1 }
+    }
+    0
+}

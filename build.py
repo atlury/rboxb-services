@@ -1,11 +1,49 @@
 """Build the service in a private package directory and publish only a complete binary."""
 from pathlib import Path
-import argparse, shutil, subprocess, tempfile
+import argparse, hashlib, io, os, shutil, subprocess, tarfile, tempfile
 
+NETWORK=("rbd-iwarp","rbd-rist","rbd-quic","rbd-homa")
 PCM='"snd_pcm_open","snd_pcm_set_params","snd_pcm_wait","snd_pcm_writei","snd_pcm_state","snd_pcm_start","snd_pcm_prepare","snd_pcm_delay","snd_pcm_drop","snd_pcm_close"'
 
+def quic_sources(p):
+    # Reuse rboxb primitives and the compiler's package-private AES block operation.
+    cli=Path(__file__).resolve().parents[1]/"rboxb"
+    for name in ("signature","mlcommon","kem","identity"):
+        path=f"linux/{name}.blood"
+        (p/f"{name}.blood").write_bytes(subprocess.check_output(
+            ["git","--no-replace-objects","-C",cli,"show","b1792859e9a660383ebff212717296084564f1d2:"+path],timeout=20))
+    rev="3118b9b4f3b4dc653c4e80c7a56d32129265ff2d"
+    blob=Path(os.environ["RBD_BLOOD_SOURCE"]).read_bytes()
+    if hashlib.sha256(blob).hexdigest()!="526ef35d9f42c56af92f65cf743e35917ba4d8dab344aa6dcf4efeffd35bfcd8":
+        raise ValueError("unexpected Blood source archive")
+    with tarfile.open(fileobj=io.BytesIO(blob),mode="r:gz") as src:
+        for mod in ("std/crypto/aes","pkg/quic/types","pkg/quic/varint","pkg/quic/packet"):
+            code=src.extractfile(f"blood-{rev}/{mod}.blood").read()
+            dest=p/(Path(mod).name+".blood")
+            original=b"namespace std.crypto" if mod.startswith("std/") else b"namespace quic"
+            if code.count(original)!=1:raise ValueError(mod)
+            dest.write_bytes(code.replace(original,b"namespace rb"))
+
 def package(p,name,arm=False):
-    if name=="rbd-audio":
+    if name in NETWORK:
+        namespace="rb"
+        symbols='"prctl","geteuid","clock_gettime","poll","recv","send","shutdown","getentropy"'
+        caps='.Env'
+        modules=[name[4:]]
+        extra=""
+        if name=="rbd-homa":
+            symbols+=',"mmap","munmap","memcpy","memmove","sendmsg","recvmsg","setsockopt","close"'
+            extra=",Homa"
+        entry=(Path(__file__).parent/"src/net/wire.blood").read_text()
+        providers="provide { Io,KeyOS }"
+        if entry.count(providers)!=1:raise ValueError("review service wiring")
+        (p/"wire.blood").write_text(entry.replace(providers,"provide { Io,KeyOS"+extra+" }"))
+        if name=="rbd-quic":
+            quic_sources(p)
+            modules.extend(["protection","tls"])
+        for module in modules:
+            shutil.copyfile(Path(__file__).parent/f"src/net/{module}.blood",p/f"{module}.blood")
+    elif name=="rbd-audio":
         namespace="rb"
         symbols=PCM+',"recv","send","clock_gettime","geteuid"'
         caps='.Env,.Stdio'
@@ -21,7 +59,8 @@ def package(p,name,arm=False):
         caps='.Env,.Fs,.Stdio,.Process'
     else:
         raise ValueError(name)
-    shutil.copyfile(Path(__file__).parent/("src/audio.blood" if namespace=="rb" else f"src/{namespace}.blood"),p/"main.blood")
+    if name not in NETWORK:
+        shutil.copyfile(Path(__file__).parent/("src/audio.blood" if namespace=="rb" else f"src/{namespace}.blood"),p/"main.blood")
     (p/"package.blood").write_text(f'Package {{ name:"{namespace}",entry:"{namespace}.main",caps:[{caps}],ffi:Ffi {{ symbols:[{symbols}] }} }}\n')
     result=subprocess.run(["blood","test"],cwd=p,timeout=120,text=True,stdout=subprocess.PIPE,check=True)
     if "failed=0 skipped=0 refused=0" not in result.stdout: raise RuntimeError(result.stdout)
@@ -40,5 +79,8 @@ def linux(out,name="rbd-services"):
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("out",type=Path)
-    out=parser.parse_args().out.resolve()
-    for name in ("rbd-services","rbd-seat"):linux(out,name)
+    parser.add_argument("--network",action="store_true",help="build just the four optional transport workers")
+    args=parser.parse_args()
+    out=args.out.resolve()
+    for name in NETWORK if args.network else ("rbd-services","rbd-seat"):
+        linux(out,name)

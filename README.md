@@ -2,6 +2,10 @@
 
 Small, separately installed Linux workers for [rboxb-desktop](https://github.com/atlury/rboxb-desktop). [rboxb](https://github.com/atlury/rboxb) owns the applets, signed transactions, archive formats and cryptographic primitives. No compiler, kernel, system image or third-party daemon is bundled.
 
+## Optional network workers
+
+[QUIC, RIST, Homa and software iWARP](NETWORK.md) run in separate unprivileged processes behind the existing encrypted desktop handoff. Build them explicitly with **--network**. No network worker starts with the local desktop. The profiles are experimental.
+
 ## Per-window workers
 
 An ordinary local user starts one worker on a private Unix sequenced-packet socket. The launcher selects a private 0700 working directory and passes the socket as descriptor 3. Each request is one printable ASCII packet up to 160 bytes. Reports are at most 4096 bytes. No shell, arbitrary program names, signing keys or privilege grants are part of this interface. The worker refuses root. A virtual desktop gets no hardware capabilities.
