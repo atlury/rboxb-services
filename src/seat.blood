@@ -1,0 +1,68 @@
+namespace seat
+// One unprivileged physical seat. The installer supplies a read-only FD for
+// rbd-session on 3. Keep the operator's stdin, stdout and stderr only.
+extern service Seat {
+    fn uid() -> u32 = "getuid"
+    fn effective() -> u32 = "geteuid"
+    fn control(op:i32,...a:u64,b:u64,c:u64,d:u64) -> i32 fails { std.os.Errno } = "prctl"
+    fn close_range(first:u32,last:u32,flags:i32) -> i32 fails { std.os.Errno } = "close_range"
+    fn place(fd:i32,to:i32,flags:i32) -> i32 fails { std.os.Errno } = "dup3"
+    fn launch(fd:i32,@ptr args:[u64],@ptr env:[u64]) -> i32 fails { std.os.Errno } = "fexecve"
+}
+const CARD:i32=10
+const NNP:i32=38
+const DUMPABLE:i32=4
+fn invalid() -> std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
+fn expected(slot:i32) -> u64 {
+    if slot==CARD { 226*256 }
+    else if slot>CARD && slot<=CARD+16 { 13*256+64+(slot-CARD-1).to_u64() }
+    else { 0 }
+}
+fn grant(path:[u8],slot:i32) needs { Seat,std.os.Libc } fails { std.os.Errno } {
+    let flags=if slot==CARD { std.os.O_RDWR } else { std.os.O_RDONLY|std.os.O_NONBLOCK }
+    let fd=std.os.open_bytes(path,flags|NOFOLLOW|std.os.O_CLOEXEC,0)?
+    defer std.os.close(move fd)?
+    let st=fd.fstat()?
+    if std.sys.stat_mode(st)&61440!=8192 || expected(slot)==0 || std.sys.stat_rdev(st)!=expected(slot) { fail invalid() }
+    let _=Seat.place(fd.borrow().raw_fd(),slot,0)?
+}
+fn launch() needs { Seat,std.os.Libc,std.mem.Arena } fails { std.os.Errno } {
+    if Seat.effective()==0 || Seat.uid()!=Seat.effective() { fail invalid() }
+    let _=Seat.control(NNP,1,0,0,0)?
+    let _=Seat.control(DUMPABLE,0,0,0,0)?
+    let _=Seat.close_range(4,4294967295,0)?
+    let st=std.sys.zero_stat()
+    for fd:i32 in 0..4 { let _=std.os.Libc.fstat(fd,mut st)? }
+    if std.sys.stat_meta(st).kind!=.File || std.sys.stat_uid(st)!=0 || std.sys.stat_nlink(st)!=1 ||
+        std.sys.stat_mode(st)&3090!=0 || std.sys.stat_mode(st)&73==0 { fail invalid() }
+    let _=std.os.Libc.fcntl(3,2,1)?
+    grant(b"/dev/dri/card0",CARD)?
+    for i:i32 in 0..16 {
+        try { grant("/dev/input/event$i",CARD+1+i)? } catch {
+            std.os.Errno { code }=>if code!=std.os.ENOENT && code!=std.os.EACCES { fail std.os.Errno { code } },
+        }
+    }
+    try {
+        let app=std.ffi.CStr.from_bytes(b"rbd-session")?
+        let mode=std.ffi.CStr.from_bytes(b"--seat")?
+        let locale=std.ffi.CStr.from_bytes(b"LC_ALL=C")?
+        let _=Seat.launch(3,[app.as_ptr(),mode.as_ptr(),0u64],[locale.as_ptr(),0u64])?
+    } catch {
+        std.Malformed { .. }=>fail invalid(),
+        std.os.Errno { code }=>fail std.os.Errno { code },
+    }
+    fail invalid()
+}
+pub fn main() -> u8 needs { std.os.Libc,std.sys.Env } {
+    let args=std.os.args_bytes()
+    if args.len()!=1 { return 2 }
+    if std.bytes.eq(args[0].view_of(),b"--help") { return 0 }
+    if !std.bytes.eq(args[0].view_of(),b"physical") { return 2 }
+    provide { Seat,std.mem.Arena } {
+        try { launch()?;0u8 } catch { _=>1u8 }
+    }
+}
+test "one card and sixteen evdev slots" {
+    assert expected(9)==0 && expected(10)==57856 && expected(27)==0
+    for i:i32 in 0..16 { assert expected(11+i)==3392+i.to_u64() }
+}

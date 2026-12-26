@@ -25,3 +25,13 @@ Use Blood with the matching standard library and Linux linker. Run from the repo
     sh verify.sh
 
 The offline test uses a locally installed Linux builder image and the rbd-linux-blood volume. A second argument to the shell command, e.g. **sh verify.sh /absolute/path/to/tools**, adds archive, loopback and signed transaction checks. The tools directory must contain only disposable copies of the five named applets. No host devices or live user files are needed. For the ARM64 cross-build and local session installation see [the desktop guide](https://github.com/atlury/rboxb-desktop/blob/main/platform/SERVICES.md).
+
+## Physical seats
+
+A trusted local launcher can run **rbd-seat physical 3</absolute/path/to/rbd-session** with a private working directory, clean environment, local operator pipes and an unprivileged account already authorized for the hardware. The worker requires a root-owned, executable session file without set-ID bits or group or world write access. It closes other descriptors, sets no-new-privileges and hands off card0 and accessible event0 through event15 on descriptors 10 through 26. The session validates the devices again. There is no switching users or virtual terminals. Changes in the input device list require a new seat. The launcher confers no new privileges and cannot revoke a user's independent device permissions.
+
+## Dedicated PCM output
+
+The ARM64 rbd-audio worker accepts one of two routes, **hdmi** or **null**. The second is for silent testing. Launch it as an ordinary local user with a clean ALSA configuration. Connect fd 3 to the isolated presenter's fd 4 through a private Unix SOCK_SEQPACKET pair. The first PCM packet opens the selected sink. One packet contains 240 through 4,800 frames of 48 kHz stereo S16LE, or a single command byte. 1 starts a queued stream, 2 reports progress and 3 drops queued samples and resets the device. Replies are four little-endian bytes, zero for acknowledgements or the played frame count for progress. Close the socket to retire the worker. Use a supervisor to bound worker lifetime. Hardware delay is an estimate of playback progress.
+
+The desktop's pinned ARM64 builder builds these workers alongside rbd-services. Run **python3 -IB tests/seat_audio.py /path/to/install** with the ALSA null plugin to exercise device-free audio, invalid sequences and missing seat authority. The x86 build script builds the action worker and seat launcher only.

@@ -1,0 +1,62 @@
+namespace rb
+@repr(C)
+struct Handle { ptr:u64=0 }
+@repr(C)
+struct Delay { value:i64=0 }
+extern service Pcm {
+    fn state(pcm:u64)->i32 = "snd_pcm_state"
+    fn open(mut handle:Handle,@ptr name:[u8],playback:i32,flags:i32)->i32 = "snd_pcm_open"
+    fn setup(pcm:u64,format:i32,access:i32,channels:u32,rate:u32,soft:i32,us:u32)->i32 = "snd_pcm_set_params"
+    fn wait(pcm:u64,ms:i32)->i32 = "snd_pcm_wait"
+    fn write(pcm:u64,@ptr data:[u8],frames:u64)->i64 = "snd_pcm_writei"
+    fn delay(pcm:u64,mut d:Delay)->i32 = "snd_pcm_delay"
+    fn prepare(pcm:u64)->i32 = "snd_pcm_prepare"
+    fn start(pcm:u64)->i32 = "snd_pcm_start"
+    fn drop(pcm:u64)->i32 = "snd_pcm_drop"
+    fn close(pcm:u64)->i32 = "snd_pcm_close"
+}
+fn open_audio(mut out:Sink) needs { Pcm } fails { std.os.Errno } {
+    let handle=Handle {}
+    if Pcm.open(mut handle,sink_name(out),0,1)<0 { fail bad() }
+    out.audio=handle
+    let s16le=2i32;let interleaved=3i32
+    if Pcm.setup(out.audio.ptr,s16le,interleaved,2,RATE.to_u32(),0,350000)<0 { fail bad() }
+}
+fn schedule(mut out:Sink,pcm:[u8]) needs { Pcm,Device } fails { std.os.Errno } {
+    let at=0u64
+    let end=now()+250000000
+    while at<pcm.len {
+        if now()==0 || now()>=end { fail bad() }
+        let n=Pcm.write(out.audio.ptr,pcm[at..],(pcm.len-at)/4)
+        if n== -std.os.EINTR.to_i64() && now()<end { continue }
+        if n== -std.os.EAGAIN.to_i64() && now()<end {
+            let rc=Pcm.wait(out.audio.ptr,10)
+            if rc>=0 || rc== -std.os.EINTR { continue }
+        }
+        if n<=0 || n.to_u64()>(pcm.len-at)/4 { fail bad() }
+        at+=n.to_u64()*4
+    }
+}
+fn play(out:Sink) needs { Pcm } fails { std.os.Errno } {
+    let state=Pcm.state(out.audio.ptr)
+    if state==3 { return } // Already running after an automatic start.
+    if state!=2 || Pcm.start(out.audio.ptr)<0 { fail bad() }
+}
+fn stop(out:Sink) needs { Pcm } {
+    let _=Pcm.drop(out.audio.ptr)
+    let _=Pcm.prepare(out.audio.ptr)
+}
+fn elapsed(out:Sink,sent:u64)->u64 needs { Pcm } fails { std.os.Errno } {
+    let delay=Delay {}
+    let r=Pcm.delay(out.audio.ptr,mut delay)
+    // ALSA reports EPIPE once an unpadded stream runs out. This is
+    // the end of the device timeline, not proof of audible delivery.
+    if r== -std.os.EPIPE { return sent }
+    if r<0 { fail bad() }
+    if delay.value<=0 { return sent }
+    if delay.value.to_u64()>=sent { return 0 }
+    sent-delay.value.to_u64()
+}
+fn finish_audio(out:Sink) needs { Pcm } {
+    if out.audio.ptr!=0 { let _=Pcm.close(out.audio.ptr) }
+}

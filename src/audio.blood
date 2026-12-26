@@ -1,0 +1,72 @@
+namespace rb
+// A private, connected SOCK_SEQPACKET on 3 is the sole client. One PCM per
+// worker. Acknowledgements contain the heard sample count for clock queries.
+const RATE:u64=48000
+const LIMIT:u64=19200
+const START:u8=1
+const CLOCK:u8=2
+const RESET:u8=3
+extern service Device {
+    fn time(clock:i32,mut ts:std.os.Timespec)->i32 = "clock_gettime"
+    fn uid()->u32 = "geteuid"
+    fn receive(fd:i32,mut data:[u8],flags:i32)->i64 fails { std.os.Errno } = "recv"
+    fn reply(fd:i32,data:[u8],flags:i32)->i64 fails { std.os.Errno } = "send"
+}
+struct Sink { audio:Handle=Handle {},silent:bool }
+fn sink_name(out:Sink)->[u8] {
+    if out.silent { b"null\0" } else { b"hdmi:CARD=vc4hdmi,DEV=0\0" }
+}
+fn now()->u64 needs { Device } {
+    let ts=std.os.Timespec { sec:0,nsec:0 }
+    if Device.time(std.os.CLOCK_MONOTONIC,mut ts)!=0 || ts.sec<0 || ts.sec>8589934591 { return 0 }
+    ts.sec.to_u64()*1000000000+ts.nsec.to_u64()
+}
+fn bad()->std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
+fn pcm_size(n:u64)->bool { n>=960 && n<=LIMIT && n%4==0 }
+fn session(silent:bool) needs { Pcm,Device,std.os.Libc } fails { std.os.Errno } {
+    let value=std.os.SockValue { bytes:[0u8;128] }
+    let size=std.os.SockLen { len:4 }
+    let _=std.os.Libc.getsockopt(3,std.os.SOL_SOCKET,3,mut value,mut size)?
+    if size.len!=4 || std.os.SockValue.load_u32_le(value,0)!=5 { fail bad() }
+    let out=Sink { silent }
+    defer finish_audio(out)
+    let sent=0u64;let started=false
+    let bytes=[0u8;19200]
+    loop {
+        let n=try { Device.receive(3,mut bytes,32)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR { continue };fail std.os.Errno { code } },
+        }
+        if n==0 { return }
+        let reply=0u64
+        if pcm_size(n.to_u64()) {
+            if out.audio.ptr==0 { open_audio(mut out)? }
+            let count=n.to_u64()/4
+            if sent>4294967295-count { fail bad() }
+            schedule(mut out,bytes[..n.to_u64()])?
+            sent+=count
+        } else if n==1 && sent!=0 {
+            if bytes[0]==START && !started { play(out)?;started=true }
+            else if bytes[0]==CLOCK && started { reply=elapsed(out,sent)? }
+            else if bytes[0]==RESET { stop(out);sent=0;started=false }
+            else { fail bad() }
+        } else { fail bad() }
+        let ack=[0u8;4]
+        for i:u64 in 0..4 { ack[i]=((reply>>(i*8))&255).to_u8() }
+        if Device.reply(3,ack,16448)?!=4 { fail bad() } // MSG_NOSIGNAL | MSG_DONTWAIT
+    }
+}
+pub fn main()->u8 needs { std.sys.Env,std.os.Libc } {
+    let args=std.os.args_bytes()
+    if args.len()!=1 { return 2 }
+    let mode=args[0].view_of()
+    if std.bytes.eq(mode,b"--help") { return 0 }
+    let silent=std.bytes.eq(mode,b"null")
+    if !silent && !std.bytes.eq(mode,b"hdmi") { return 2 }
+    provide { Device,Pcm } {
+        if Device.uid()==0 { return 1 }
+        try { session(silent)?;0u8 } catch { _=>1u8 }
+    }
+}
+test "every length through the largest PCM packet plus one" {
+    for n:u64 in 0..19202 { assert pcm_size(n)==(n/4>=240 && n/4<=4800 && (n/4)*4==n) }
+}
