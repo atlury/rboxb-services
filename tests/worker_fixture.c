@@ -80,6 +80,9 @@ ssize_t recv(int fd,void *p,size_t n,int flags) {
         if (test("ipc")) assert(fcntl(3,F_GETFD)==FD_CLOEXEC && fcntl(15,F_GETFD)<0 && errno==EBADF);
         mark('I');return again(EINTR);
     }
+    // The peer can close before the other recv in this same iteration.
+    // Force the reverse EOF through the next poll, across the old deadline.
+    if (test("half") && half==2) return again(EAGAIN);
     if (fd==3 && near_idle() && !idle_phase) return again(EAGAIN);
     ssize_t rc=real(recv)(fd,p,n,flags);
     if (test("half") && !rc && half==1) { half=2;mark('H'); }
