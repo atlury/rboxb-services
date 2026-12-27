@@ -30,7 +30,7 @@ pub fn main()->u8 needs { std.sys.Env } {
         else if op=="server-first" { quic_first(false) }
         else if op=="wrong-pin" { quic_first(true) }
         else if op=="signed-time" { signed_time() }
-        else if op=="rist" { interop();pacing() }
+        else if op=="rist" { interop();pacing();peer_close() }
         else if op=="rist-limit" { rist_limit(arg) }
         else if op=="quic" { quic_case(arg) }
         else { return 2 }

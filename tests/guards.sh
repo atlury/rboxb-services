@@ -81,6 +81,9 @@ check_guard iwarp '((n+3)/4)*4' '((n+2)/4)*4' 2
 check_guard homa 'n<=PAGE-off%PAGE' 'n<PAGE-off%PAGE' 18
 check_guard time 'if a>0 && b>0 && c>0' 'if a>0 && b>0' 2012
 check_guard quic 'if f.sent[i]==pn' 'if i+1==f.count && f.sent[i]==pn' 2044
+check_guard wire-refusal 'linger && code==UDP_REFUSED' 'code==UDP_REFUSED' 30005
+check_guard wire-hangup 'READ|8|16' 'READ|8' 30006
+check_guard quic-fin 'n==0 && at==delivered' 'n==0 && at<=delivered' 5719
 check_guard wire-watch 'fd:if events==0 { -1 }' 'fd:if events==0 { fd }' 30004
 check_guard rist-repeat 't+2*NACK' 't+NACK' 5307
 check_guard rist-wakeup 'std.num.max(t,nack_at)' t 5308

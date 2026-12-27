@@ -43,6 +43,8 @@ struct Channel {
     validated:bool=false,credit:u64=0,confirmed:bool=false,deadline:u64,lingering:bool=false,
     timer:Timer=Timer {},flight:Flight=Flight {},delivery:u64=0,idle:u64=0,outbound:u64=0,
     received:[ReceiveSlot;8]=[ReceiveSlot {};8],outstanding:[Flight;8]=[Flight {};8],
+    rx_buf:[u8;1200]=[0u8;1200],tx_buf:[u8;1200]=[0u8;1200],
+    replies:[u64;8]=[0u64;8],reply_count:u64=0,wait_local:bool=false,
     plain:std.bytes.Bytes=std.bytes.Bytes.with_capacity(1200),
     offset:u64=0,finished:bool=false,started:bool=false
 }
@@ -67,16 +69,15 @@ fn delivery_until(active:u64,accepted:u64)->u64 {
 fn transmit(mut c:Channel,level:u8,frame:[u8],track:bool) needs { Io } fails { std.os.Errno } {
     let limited= !c.r.client && !c.validated
     if limited && c.credit<packet_size(level,frame.len) { return }
-    let buf=[0u8;1200]
     let n=0u64;let next=0u64
-    if level==FIRST { n=seal(mut c.first.tx,if c.r.cid==0 { c.offer } else { c.r },level,frame,mut buf)?;next=c.first.tx.number }
-    else if level==HS { n=seal(mut c.hs.tx,c.r,level,frame,mut buf)?;next=c.hs.tx.number }
-    else { n=seal(mut c.app.tx,c.r,level,frame,mut buf)?;next=c.app.tx.number }
+    if level==FIRST { n=seal(mut c.first.tx,if c.r.cid==0 { c.offer } else { c.r },level,frame,mut c.tx_buf)?;next=c.first.tx.number }
+    else if level==HS { n=seal(mut c.hs.tx,c.r,level,frame,mut c.tx_buf)?;next=c.hs.tx.number }
+    else { n=seal(mut c.app.tx,c.r,level,frame,mut c.tx_buf)?;next=c.app.tx.number }
     // A full socket has not consumed a probe, credit or a packet number
     // on the wire. Retry these exact bytes without resealing the packet.
     let end=earlier(c.deadline,c.delivery)
     loop {
-        if udp_write(NET,buf[..n],c.lingering)? { break }
+        if udp_write(NET,c.tx_buf[..n],c.lingering)? { break }
         wait(0,WRITE,0,end)?
         if now()?>=end {
             if c.lingering { return }
@@ -204,6 +205,7 @@ test "an acknowledged hello prefix survives retries until its own continuation" 
     }
     assert c.r.cid==1 && c.r.original==2 && std.bytes.eq(c.hello.view_of(),tr.view_of())
 }
+fn valid_fin(n:u64,at:u64,delivered:u64)->bool { n==0 && at==delivered }
 fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.Errno } {
     let pos=1u64
     if data[0]==2 {
@@ -240,10 +242,24 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
         let at=var(data,mut pos)?;let n=var(data,mut pos)?
         check(n==data.len-pos && at+n<=268435456)?
         // Only a zero-length FIN at the delivered end can be repeated.
-        if data[0]==15 { check(n==0 && at==c.offset)? }
+        if data[0]==15 { check(valid_fin(n,at,c.offset))? }
         if at<c.offset || c.finished { check(at+n<=c.offset)? }
         else if n>0 {
             check(n<=1100 && data[0]==14 && at-c.offset<8*1100)?
+            let accepted=now()?
+            let wrote=0u64
+            if c.delivery==0 && at==c.offset {
+                wrote=send(LOCAL,data[pos..])?
+                if wrote==n {
+                    // One completion per packet, at most eight packets per step.
+                    check(c.reply_count<8)?
+                    insert_reply(mut c.replies,c.reply_count,pn)
+                    c.reply_count+=1;c.offset+=n;c.started=true
+                    progress(mut c,accepted)
+                    return
+                }
+                c.wait_local=true
+            }
             let free=8u64
             for i:u64 in 0..8 {
                 if c.received[i].len==0 { free=i;continue }
@@ -256,11 +272,10 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
             }
             check(free<8)?
             let _=std.slice.copy_bytes(mut c.received[free].data[..n],data[pos..])
-            let accepted=now()?
             let end=accepted+TIMEOUT
             progress(mut c,accepted)
             c.received[free].offset=at;c.received[free].until=end
-            c.received[free].len=n;c.received[free].accepted=0;c.received[free].reply=pn
+            c.received[free].len=n;c.received[free].accepted=wrote;c.received[free].reply=pn
             c.delivery=delivery_until(c.delivery,accepted)
             return
         } else {
@@ -275,18 +290,18 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
     } else { fail bad() }
     ack(mut c,level,pn)?
 }
-fn incoming(mut c:Channel,mut buf:[u8]) needs { Io } fails { std.os.Errno } {
-    let h=try { parse_packet_header(buf,8)? } catch { _=>return }
+fn incoming(mut c:Channel,length:u64) needs { Io } fails { std.os.Errno } {
+    let h=try { parse_packet_header(c.rx_buf[..length],8)? } catch { _=>return }
     if !h.fixed_bit || h.dcid.len()!=8 { return }
     let level=APP
     let dst=0u64;let src=0u64
-    if h.kind is .Short { dst=get(buf,1,8) }
+    if h.kind is .Short { dst=get(c.rx_buf,1,8) }
     else {
         if h.version!=1 || h.scid.len()!=8 || h.token_len!=0 { return }
-        if h.kind is .Initial { if buf.len!=1200 || h.token_offset!=24 { return };level=FIRST }
+        if h.kind is .Initial { if length!=1200 || h.token_offset!=24 { return };level=FIRST }
         else if h.kind is .Handshake { level=HS }
         else { return }
-        dst=get(buf,6,8);src=get(buf,15,8)
+        dst=get(c.rx_buf,6,8);src=get(c.rx_buf,15,8)
         if src==0 { return }
     }
     if c.r.client {
@@ -304,9 +319,9 @@ fn incoming(mut c:Channel,mut buf:[u8]) needs { Io } fails { std.os.Errno } {
     } else if (level!=APP && c.r.cid!=src) || (dst!=c.r.sid && !(level==FIRST && dst==c.r.original)) { return }
     c.plain.clear()
     let pn=try {
-        if level==FIRST { unseal(c.first.rx,level,mut buf,mut c.plain)? }
-        else if level==HS { unseal(c.hs.rx,level,mut buf,mut c.plain)? }
-        else { unseal(c.app.rx,level,mut buf,mut c.plain)? }
+        if level==FIRST { unseal(c.first.rx,level,mut c.rx_buf[..length],mut c.plain)? }
+        else if level==HS { unseal(c.hs.rx,level,mut c.rx_buf[..length],mut c.plain)? }
+        else { unseal(c.app.rx,level,mut c.rx_buf[..length],mut c.plain)? }
     } catch { _=>return }
     let size=c.plain.len()
     if size==0 { return }
@@ -324,7 +339,7 @@ fn incoming(mut c:Channel,mut buf:[u8]) needs { Io } fails { std.os.Errno } {
         if !(data[0]==1 && c.hello.len()!=0 && padding(data[1..])) {
             try { offer(mut c,src,dst,data)? } catch { _=>return }
         }
-        if !c.validated { c.credit+=3*buf.len }
+        if !c.validated { c.credit+=3*length }
         ack(mut c,FIRST,pn)?
         return
     }
@@ -347,16 +362,18 @@ fn run_end(replies:[u64;8],i:u64,n:u64)->u64 {
     j
 }
 fn deliver(mut c:Channel) needs { Io } fails { std.os.Errno } {
-    let replies=[0u64;8];let count=0u64
-    while c.delivery!=0 {
+    let count=c.reply_count
+    c.reply_count=0
+    while c.delivery!=0 && !c.wait_local {
         let i=0u64
         while i<8 && (c.received[i].len==0 || c.received[i].offset!=c.offset) { i+=1 }
         if i==8 { break }
         let start=c.received[i].accepted;let len=c.received[i].len
         let n=send(LOCAL,c.received[i].data[start..len])?
         c.received[i].accepted+=n
-        if start+n<len { break }
-        insert_reply(mut replies,count,c.received[i].reply);count+=1
+        if start+n<len { c.wait_local=true;break }
+        check(count<8)?
+        insert_reply(mut c.replies,count,c.received[i].reply);count+=1
         c.offset+=len;c.received[i].len=0;c.started=true;c.delivery=0
         for j:u64 in 0..8 {
             if c.received[j].len!=0 && (c.delivery==0 || c.received[j].until<c.delivery) {
@@ -368,8 +385,8 @@ fn deliver(mut c:Channel) needs { Io } fails { std.os.Errno } {
     progress(mut c,now()?)
     let i=0u64
     while i<count {
-        let end=run_end(replies,i,count)
-        ack_range(mut c,APP,replies[i],replies[end-1])?
+        let end=run_end(c.replies,i,count)
+        ack_range(mut c,APP,c.replies[i],c.replies[end-1])?
         i=end
     }
 }
@@ -379,17 +396,18 @@ fn step(mut c:Channel,local:i16,until:u64) needs { Io } fails { std.os.Errno } {
     for i:u64 in 0..8 {
         if c.received[i].len!=0 && c.received[i].offset==c.offset { events|=WRITE;break }
     }
-    wait(events,READ,0,std.num.min(until,limit))?
+    let ready=wait_ready(events,READ,0,std.num.min(until,limit))?
+    if ready.local.ready&(WRITE|8|16)!=0 { c.wait_local=false }
     if now()?>=limit {
         if c.lingering { return }
         fail bad()
     }
-    let buf=[0u8;1200]
     for k:u64 in 0..8 {
+        if !readable(ready.net) { break }
         if c.lingering && now()?>=limit { return }
-        let n=udp_read(NET,mut buf,c.lingering)?
+        let n=udp_read(NET,mut c.rx_buf,c.lingering)?
         if n<=0 { break }
-        incoming(mut c,mut buf[..n.to_u64()])?
+        incoming(mut c,n.to_u64())?
         if !c.confirmed || c.flight.count!=0 { break }
     }
     deliver(mut c)?
@@ -709,6 +727,7 @@ fn counterexample()->u64 {
     let (idle,send_end)=progress_at(15000,15010,15010,14950)
     let (fixed,linger)=progress_at(0,0,1400,1000)
     if idle!=29950 || send_end!=15010 || fixed!=0 || linger!=1400 { return 5717 }
+    if !valid_fin(0,7,7) || valid_fin(1,7,7) || valid_fin(0,6,7) || valid_fin(0,8,7) { return 5719 }
     if delivery_until(0,14950)!=29950 || delivery_until(15005,14950)!=15005 { return 5718 }
     // Four-octet packet number, authentication tag, largest offset,
     // length and frame type all fit the minimum QUIC datagram budget.

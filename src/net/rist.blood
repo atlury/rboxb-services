@@ -132,19 +132,21 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
         if !rx.fin && rx.slots[idx].len!=0 { a=a|WRITE }
         let end=earlier(earlier(idle,inbound),outbound)
         let until=if blocked { end } else { std.num.min(report_at,end) }
-        wait(a,if queued || tx.retries!=0 { READ|WRITE } else { READ },
+        let ready=wait_ready(a,if queued || tx.retries!=0 { READ|WRITE } else { READ },
             if blocked { READ|WRITE } else { READ },earlier(until,finish))?
         let t=now()?
         if finish!=0 && t>=finish { return }
         check(t<end)?
         let delivered=rx.first;let credited=tx.first
         for attempt:u64 in 0..8 {
+            if !readable(ready.aux) { break }
             let ctrl=udp_read(AUX,mut p,finish!=0)?
             if ctrl<0 { break }
             let valid=control(mut tx,mut rx,p[..ctrl.to_u64()],t>=repair_at)
             if valid && ctrl>=68 && t>=repair_at { repair_at=t+NACK }
         }
         for attempt:u64 in 0..WINDOW {
+            if !readable(ready.net) { break }
             let packet=udp_read(NET,mut p,finish!=0)?
             if packet<0 { break }
             if packet>=16 && (get(p,8,4)&2)!=(id&2) { let _=incoming(mut rx,p[..packet.to_u64()]) }
@@ -176,7 +178,7 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
             }
         }
         let i=tx.next%WINDOW
-        if a&READ!=0 {
+        if a&READ!=0 && readable(ready.local) {
             let n=receive(LOCAL,mut tx.slots[i].data[16..],false)?
             if n>=0 {
                 check(tx.next<4294967295)?

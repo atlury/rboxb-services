@@ -49,6 +49,13 @@ int fstat(int fd,struct stat *st) {
     return rc;
 }
 int poll(struct pollfd *f,nfds_t n,int ms) {
+    // A pending asynchronous UDP error wakes poll even without data.
+    if (n==3 && f[2].fd==5 && (test("early-refusal") ||
+        (test("late-refusal") && refusal==1))) {
+        f[0].revents=f[1].revents=0;
+        f[2].revents=POLLERR;
+        return 1;
+    }
     if (packet() && polls++<2) return again(polls==1?EINTR:EAGAIN);
     for (size_t i=0;i<n;i++) if ((f[i].events&POLLOUT) && f[i].fd>=3 && f[i].fd<=5) {
         int fd=f[i].fd;

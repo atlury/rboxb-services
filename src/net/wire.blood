@@ -44,14 +44,20 @@ fn poll_ms(t:u64,until:u64)->i32 {
     if until-t>2147483647 { return 2147483647 }
     (until-t).to_i32()
 }
-fn wait(a:i16,b:i16,c:i16,until:u64) needs { Io } fails { std.os.Errno } {
-    let t=now()?
-    if t>=until { return }
+// POLLERR and POLLHUP also require a read to surface an error or EOF.
+fn readable(w:Watch)->bool { w.ready&(READ|8|16)!=0 }
+fn wait_ready(a:i16,b:i16,c:i16,until:u64)->Interests needs { Io } fails { std.os.Errno } {
     let items=Interests { local:watch(LOCAL,a),net:watch(NET,b),aux:watch(AUX,c) }
+    let t=now()?
+    if t>=until { return items }
     let _=try { Io.poll(mut items,3,poll_ms(t,until))? } catch {
-        std.os.Errno { code }=>{ if retry(code) { return };fail std.os.Errno { code } },
+        std.os.Errno { code }=>{ if retry(code) { return items };fail std.os.Errno { code } },
     }
     check((items.local.ready|items.net.ready|items.aux.ready)&32==0)?
+    items
+}
+fn wait(a:i16,b:i16,c:i16,until:u64) needs { Io } fails { std.os.Errno } {
+    let _=wait_ready(a,b,c,until)?
 }
 fn receive(fd:i32,mut buf:[u8],packet:bool)->i64 needs { Io } fails { std.os.Errno } {
     loop {
@@ -74,10 +80,11 @@ fn send(fd:i32,data:[u8])->u64 needs { Io } fails { std.os.Errno } {
 // on either recv or send. Only completed transfers can lose a linger
 // packet this way. Leave the original deadline and retry cadence intact.
 const UDP_REFUSED:i32=111 // Linux ECONNREFUSED
+fn ignore_udp_error(code:i32,linger:bool)->bool { linger && code==UDP_REFUSED }
 fn udp_read(fd:i32,mut buf:[u8],linger:bool)->i64 needs { Io } fails { std.os.Errno } {
     try { receive(fd,mut buf,true)? } catch {
         std.os.Errno { code }=>{
-            if linger && code==UDP_REFUSED { return -1 }
+            if ignore_udp_error(code,linger) { return -1 }
             fail std.os.Errno { code }
         },
     }
@@ -85,7 +92,7 @@ fn udp_read(fd:i32,mut buf:[u8],linger:bool)->i64 needs { Io } fails { std.os.Er
 fn udp_write(fd:i32,data:[u8],linger:bool)->bool needs { Io } fails { std.os.Errno } {
     let n=try { send(fd,data)? } catch {
         std.os.Errno { code }=>{
-            if linger && code==UDP_REFUSED { return true }
+            if ignore_udp_error(code,linger) { return true }
             fail std.os.Errno { code }
         },
     }
@@ -125,6 +132,9 @@ fn earlier(end:u64,active:u64)->u64 {
     if active!=0 && active<end { active } else { end }
 }
 fn transport_counterexample()->u64 {
+    if !ignore_udp_error(111,true) || ignore_udp_error(111,false) || ignore_udp_error(std.os.EIO,true) { return 30005 }
+    for event:i16 in [1i16,8i16,16i16] { if !readable(Watch {fd:NET,events:READ,ready:event}) { return 30006 } }
+    if readable(Watch {fd:NET,events:WRITE,ready:WRITE}) { return 30006 }
     if watch(NET,0).fd!= -1 || watch(NET,READ).fd!=NET { return 30004 }
     if poll_ms(0,std.u64.MAX)!=2147483647 || poll_ms(0,2147483648)!=2147483647 ||
        poll_ms(0,2147483647)!=2147483647 || poll_ms(std.u64.MAX-1,std.u64.MAX)!=1 ||

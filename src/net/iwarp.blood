@@ -111,8 +111,9 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
         }
         if b&READ!=0 {
             if !ready {
-                // Reclaim the consumed prefix only when we need more input.
-                if begin!=0 {
+                // Compact only if the remainder of this frame cannot fit.
+                // The destination precedes the source, so a forward copy is safe.
+                if begin+need>rx.len {
                     for i:u64 in 0..(got-begin) { rx[i]=rx[begin+i] }
                     got-=begin;begin=0
                 }

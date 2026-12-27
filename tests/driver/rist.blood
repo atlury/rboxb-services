@@ -124,6 +124,22 @@ fn interop() needs { OS,std.mem.Arena } {
     close_rist(s)
     say("rist independent RBD1 peer, 32-slot credit, NACK, sequence wrap and ordered FIN passed")
 }
+// Use connected loopback sockets without a relay or a forced errno.
+// Close the peer after cumulative credit so subsequent reports see a
+// closed port. The deterministic error injections remain in workers.blood.
+fn peer_close() needs { OS,std.mem.Arena } {
+    let s=rist_session()
+    finish_write(s.app)
+    let _=original(s,0,b"")
+    credit(s,1,1)
+    rtp(s.data,0,b"",false)
+    eof(s.app,3000)
+    let complete=report(s.id,1,PEER,1,-1,0)
+    next_report(s.ctrl,complete)
+    next_report(s.ctrl,complete)
+    close_rist(s)
+    exited(s.child,0,3000)
+}
 fn pacing() needs { OS,std.mem.Arena } {
     let s=rist_session()
     rtp(s.data,1,b"x",false)

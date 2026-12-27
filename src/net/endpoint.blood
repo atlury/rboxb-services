@@ -25,10 +25,26 @@ fn endpoint(address:[u8],service:[u8],host:bool) -> i32 needs { Stream,std.os.Li
         else { std.os.tcp_connect(ip,port.to_u16(),.Some(std.os.Timespec { sec:10,nsec:0 }))? }
     std.os.into_raw(move fd)
 }
+fn transient_accept(code:i32)->bool {
+    code==std.os.EINTR || code==std.os.EAGAIN || code==std.os.ECONNABORTED || code==std.os.ECONNRESET
+}
+test "accept retries preserve the listener for transient failures only" {
+    assert transient_accept(std.os.EINTR) && transient_accept(std.os.EAGAIN)
+    assert transient_accept(std.os.ECONNABORTED) && transient_accept(std.os.ECONNRESET)
+    assert !transient_accept(std.os.EBADF) && !transient_accept(std.os.EINVAL)
+}
 fn listen_one(ip:u32,port:u16) -> std.os.Fd needs { Stream,std.os.Libc } fails { std.os.Errno } {
     let listener=std.os.tcp_listen(ip,port,1)?
     defer std.os.close_quiet(move listener)
     std.os.set_nonblocking(listener)?
-    ready(listener.borrow().raw_fd(),std.os.POLLIN,stream_time()?+60000000000)?
-    std.os.accept_nonblocking(listener)?
+    let end=stream_time()?+60000000000
+    loop {
+        ready(listener.borrow().raw_fd(),std.os.POLLIN,end)?
+        try { return std.os.accept_nonblocking(listener)? } catch {
+            std.os.Errno {code}=>{
+                if transient_accept(code) { continue }
+                fail std.os.Errno {code}
+            },
+        }
+    }
 }

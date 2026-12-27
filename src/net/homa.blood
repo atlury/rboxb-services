@@ -78,7 +78,10 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
         let local=if queued==0 && !eof { READ } else { 0i16 }
         if at<size { local=local|WRITE }
         let net=if (queued!=0 && pending==0) || (reply!=0 && at==size) { READ|WRITE } else { READ }
-        wait(local,net,0,end)?
+        // A pending page list needs one more recvmsg, even for an unrelated
+        // sender. Service LOCAL and check the deadlines between each pair.
+        let recycle=std.bytes.load_u32_le(args,32)!=0
+        if !recycle { wait(local,net,0,end)? }
         let t=now()?
         check(t<end)?
         if local&READ!=0 {
