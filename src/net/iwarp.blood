@@ -73,7 +73,7 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
         check(now()?<end)?
         if a&READ!=0 {
             let n=receive(LOCAL,mut tx[20..8212],false)?
-            if n==0 { eof=true;let _=Io.finish(NET,1)? }
+            if n==0 { eof=true;let _=Io.finish(NET,1)?;idle=now()?+TIMEOUT }
             if n>0 {
                 check(out_id<=4294967295)?
                 outbound=now()?+TIMEOUT;idle=outbound
@@ -89,7 +89,7 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
         }
         if b&READ!=0 {
             let n=receive(NET,mut rx[got..need],false)?
-            if n==0 { check(got==0)?;done=true;let _=Io.finish(LOCAL,1)? }
+            if n==0 { check(got==0)?;done=true;let _=Io.finish(LOCAL,1)?;idle=now()?+TIMEOUT }
             if n>0 {
                 if got==0 { inbound=now()?+TIMEOUT;idle=inbound }
                 got+=n.to_u64()

@@ -76,7 +76,7 @@ fn launch(managed:bool,op:u8) needs { Packet,Seat,std.os.Libc,std.mem.Arena } fa
     let st=std.sys.zero_stat()
     for fd:i32 in 0..4 { let _=std.os.Libc.fstat(fd,mut st)? }
     if std.sys.stat_meta(st).kind!=.File || std.sys.stat_uid(st)!=0 || std.sys.stat_nlink(st)!=1 ||
-        std.sys.stat_mode(st)&3090!=0 || std.sys.stat_mode(st)&73==0 { fail invalid() }
+        !applet_mode(std.sys.stat_mode(st).to_u64()) { fail invalid() }
     if std.os.Libc.fcntl(3,3,0)?&(2097152|3)!=0 { fail invalid() }
     let _=std.os.Libc.fcntl(3,2,1)?
     if managed { manage()? }

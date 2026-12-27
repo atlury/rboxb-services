@@ -4,6 +4,9 @@ from pathlib import Path
 
 builder=runpy.run_path(str(Path(__file__).resolve().parents[1]/'build.py'))
 CASES={
+    'actions-uuid':('i==18 || i==23','i==19 || i==23',6008),
+    'actions-printer':('name.len>63','name.len>64',6007),
+    'ipc-mode':('mode&3090','mode&18',7225),
     'actions-prefix':('decimal(a[end+1..],32)','decimal(a[end+1..],31)',6006),
     'quic-credit':('!done && credit<cost','credit<cost',5702),
     'quic-window':('if age>=64','if age>=63',5701),

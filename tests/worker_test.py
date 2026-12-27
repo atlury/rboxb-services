@@ -113,7 +113,18 @@ def startup():
         finished(p,1,b'L')
     print('Repair snapshot, USB identifier range, late seat reply, private channels, process controls, applet descriptors, truncation and interrupted packet IPC passed')
 
+def auto_xrun():
+    a,b=pair()
+    with a,worker('audio','local',[b],'auto-xrun') as p:
+        for record,heard in [(4,0),(bytes(19200),0),(1,0),(2,4800),(bytes(960),0),(2,4980),(3,0)]:
+            a.sendall(bytes([record]) if isinstance(record,int) else record)
+            assert a.recv(8)==struct.pack('<I',heard)
+        a.close()
+        finished(p,0,b'XR')
+    print('ALSA auto-start, drain before START and recovery on next PCM passed')
+
 def audio():
+    auto_xrun()
     a,b=pair()
     with a,worker('audio','local',[b],'audio') as p:
         for data in [3,4,3,4,bytes(960),1,bytes(960),2,3,3]:
@@ -164,6 +175,44 @@ def clock(keys):
         finished(client,1,b'X')
         finished(server,0)
     print('Controller revocation before simulated clock change, one approved change, full report socket, interrupted and short writes passed')
+
+def suspend(keys,slew):
+    a,b=pair(socket.SOCK_STREAM)
+    left,right=net['tcp']()
+    ctl,host=pair(socket.SOCK_STREAM)
+    grant=b'SLEW0001' if slew else b'ADVANCE1'
+    watch=b'WATCH001' if slew else b''
+    with a,ctl,worker('time','server',[host,right,config(keys['server.seed']+watch)],'server') as server, \
+         worker('time','client',[b,left,config(keys['server.pub']+grant)],'slew' if slew else 'suspend') as client:
+        if slew:
+            with a.makefile('rb') as reports:assert len(reports.read(48))==48
+        finished(client,1,b'B')
+        if not slew:finished(server,0)
+    print('Suspended time sample refused before',grant)
+
+def half_close(local):
+    a,b=pair(socket.SOCK_STREAM)
+    left,right=net['tcp']()
+    with a,right,worker('iwarp','client',[b,left],'half') as p:
+        assert right.recv(20,socket.MSG_WAITALL)==b'MPA ID Req Frame\x40\1\0\0'
+        right.sendall(b'MPA ID Rep Frame\x40\1\0\0')
+        first,second=(a,right) if local else (right,a)
+        first.shutdown(socket.SHUT_WR)
+        assert not second.recv(1)
+        second.shutdown(socket.SHUT_WR)
+        finished(p,0,b'HD')
+    print('iWARP clean half-close across previous idle cutoff passed',local)
+
+def linger():
+    left,right=net['udp']()
+    control,peer=net['udp']()
+    a,b=pair(socket.SOCK_STREAM);c,d=pair(socket.SOCK_STREAM)
+    a.shutdown(socket.SHUT_WR);c.shutdown(socket.SHUT_WR)
+    with a,c,worker('rist','client',[b,left,control],'linger') as p,worker('rist','server',[d,right,peer],'server') as q:
+        assert not a.recv(1) and not c.recv(1)
+        finished(p,0,b'BD')
+        finished(q,0)
+    print('RIST late final report retained all four linger intervals')
 
 def negotiation():
     a,b=pair(socket.SOCK_STREAM)
@@ -239,6 +288,11 @@ exec /usr/bin/clang "$@"
         homa()
         keys=net['provision']()
         clock(keys)
+        suspend(keys,False)
+        suspend(keys,True)
+        half_close(True)
+        half_close(False)
+        linger()
         pressure('iwarp',())
         pressure('rist',net['udp']())
         print('Homa, iWARP and RIST started at 14.95 s and retried after 15 s')

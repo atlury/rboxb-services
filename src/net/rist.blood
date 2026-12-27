@@ -176,7 +176,12 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
             blocked= !datagram(AUX,rtcp[..n])?
             if !blocked { report_at=t+INTERVAL }
         }
-        if !blocked && !queued && tx.fin && tx.first==tx.next && rx.fin && finish==0 { finish=t+4*INTERVAL }
+        if !blocked && !queued && tx.fin && tx.first==tx.next && rx.fin && finish==0 {
+            // Both directions are complete. Start a fixed linger only once
+            // the final report has left, even after prolonged backpressure.
+            finish=t+4*INTERVAL
+            idle=finish
+        }
     }
 }
 fn run(client:bool) needs { KeyOS,Io,std.os.Libc } fails { std.os.Errno } {

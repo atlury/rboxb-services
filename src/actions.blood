@@ -196,6 +196,11 @@ fn action_counterexample()->u64 {
     if !decimal(b"0",0) || decimal(b"",1) || decimal(b"1a",99) || decimal(b"000",1) ||
         !identity(b"11:22:33:44:55:FF",true) || identity(b"11:22:33:44:55:xF",true) ||
         printer(b"-d") || !printer(b"Office_2") { return 6005 }
+    let name=[65u8;64]
+    if !printer(name[..63]) || printer(name) { return 6007 }
+    if !identity(b"01234567-89ab-CDEF-0123-456789abcdef",false) ||
+        identity(b"01234567-89ab-CDEF_0123-456789abcdef",false) ||
+        identity(b"01234567-89ab-CDEF-0123-456789abcde",false) { return 6008 }
     if !decimal(b"2147483647",2147483647) || decimal(b"2147483648",2147483647) ||
         decimal(b"012",255) || decimal(b"256",255) || !decimal(b"255",255) { return 6001 }
     for mode:i32 in 0..4 {
@@ -319,7 +324,7 @@ fn applet(fd:i32,optional:bool)->bool needs { Port,std.os.Libc } fails { std.os.
     }
     let owner=std.sys.stat_uid(st)
     if (owner!=0 && owner!=Port.user()) || std.sys.stat_meta(st).kind!=.File || std.sys.stat_nlink(st)!=1 ||
-        std.sys.stat_mode(st)&3090!=0 || std.sys.stat_mode(st)&73==0 || !read_only(std.os.Libc.fcntl(fd,3,0)?) ||
+        !applet_mode(std.sys.stat_mode(st).to_u64()) || !read_only(std.os.Libc.fcntl(fd,3,0)?) ||
         Port.cloexec(fd,F_SETFD,1)!=0 { fail invalid() }
     true
 }

@@ -23,6 +23,8 @@ static int packet(void) { return test("ipc") || test("seat") || test("audio"); }
 static void mark(char c) { assert(write(2,&c,1)==1); }
 static int again(int e) { errno=e;return -1; }
 static int polls,reads,writes,changed,late;
+static int boot_reads,half,linger,credited;
+static struct timespec drained;
 // First local input at 14.950 s, first retry at 15.050 s. Ordinary
 // monotonic time resumes on retry so shutdown timers still run.
 static int idle_phase;
@@ -51,6 +53,14 @@ int poll(struct pollfd *f,nfds_t n,int ms) {
         }
     }
     int rc=real(poll)(f,n,ms);
+    if (rc>0 && n==3 && test("half")) {
+        if (!half && (f[0].events&POLLIN)) half=1;
+        else if (half==2) { half=3;mark('D'); }
+    }
+    if (test("linger") && linger==1 && n==3 && (f[2].revents&POLLOUT)) {
+        assert(!real(clock_gettime)(CLOCK_MONOTONIC,&drained));
+        linger=2;mark('D');
+    }
     if (rc>0 && idle_phase==2) {
         assert(n==3 && f[1].fd==4 && (f[1].events&POLLOUT));
         assert(real(clock_gettime)(CLOCK_MONOTONIC,&retry_time)==0);
@@ -72,6 +82,8 @@ ssize_t recv(int fd,void *p,size_t n,int flags) {
     }
     if (fd==3 && near_idle() && !idle_phase) return again(EAGAIN);
     ssize_t rc=real(recv)(fd,p,n,flags);
+    if (test("half") && !rc && half==1) { half=2;mark('H'); }
+    if (test("linger") && fd==5 && rc==52 && ((unsigned char *)p)[51]==1) credited=1;
     if (test("revoke") && fd==4 && rc>0 && (size_t)rc==n) {
         // Simulate controller EOF during the final network read.
         assert(shutdown(3,SHUT_RD)==0);mark('X');
@@ -88,6 +100,11 @@ ssize_t send(int fd,const void *p,size_t n,int flags) {
             mark('W');
         }
         if (writes==4 && test("time")) { assert(n==19);mark('S'); }
+    }
+    if (test("linger") && fd==5 && n==52 && ((const unsigned char *)p)[51]==1 && !linger) {
+        // Hold our FIN credit until the opposite FIN has itself been acknowledged.
+        if (credited) { linger=1;mark('B'); }
+        return again(EAGAIN);
     }
     if (fd==4 && idle_phase==1) {
         idle_phase=2;
@@ -112,7 +129,19 @@ ssize_t send(int fd,const void *p,size_t n,int flags) {
 }
 int clock_gettime(clockid_t c,struct timespec *ts) {
     int r=real(clock_gettime)(c,ts);
-    if ((test("time") || test("revoke")) && c==CLOCK_REALTIME) ts->tv_sec-=20;
+    if ((test("time") || test("revoke") || test("suspend") || test("slew")) && c==CLOCK_REALTIME) ts->tv_sec-=20;
+    if (c==CLOCK_BOOTTIME && (test("suspend") || test("slew"))) {
+        // Step has start and finish. Slew also samples local offset on three rounds.
+        if (++boot_reads==(test("suspend")?3:10)) { ts->tv_sec+=5;mark('B'); }
+    }
+    if (c==CLOCK_MONOTONIC && test("half")) {
+        ts->tv_sec=1000+(half==3?15:half?14:0);
+        ts->tv_nsec=half==3?50000000:half?950000000:0;
+    }
+    if (c==CLOCK_MONOTONIC && test("linger")) {
+        int64_t ns=linger==2?14850000000LL+(ts->tv_sec-drained.tv_sec)*1000000000LL+ts->tv_nsec-drained.tv_nsec:0;
+        ts->tv_sec=1000+ns/1000000000;ts->tv_nsec=ns%1000000000;
+    }
     if (c==CLOCK_MONOTONIC && near_idle()) {
         int64_t ns=idle_phase==0?0:14950000000LL;
         if (idle_phase==3) ns+=100000000LL+(ts->tv_sec-retry_time.tv_sec)*1000000000LL+ts->tv_nsec-retry_time.tv_nsec;
@@ -125,11 +154,15 @@ int clock_gettime(clockid_t c,struct timespec *ts) {
 _Static_assert(sizeof(struct timex)==208 && offsetof(struct timex,time)==72 &&
                (ADJ_SETOFFSET|ADJ_NANO)==0x2100, "Linux LP64 clock ABI");
 int clock_adjtime(clockid_t c,struct timex *ts) {
-    if (test("revoke")) { mark('T');return again(ECANCELED); }
+    if (test("revoke") || test("suspend")) { mark('T');return again(ECANCELED); }
     assert(test("time") && !changed && c==CLOCK_REALTIME);
     assert(ts->modes==(ADJ_SETOFFSET|ADJ_NANO) && ts->time.tv_sec>=17 && ts->time.tv_sec<=20);
     assert(ts->time.tv_usec>=0 && ts->time.tv_usec<1000000000);
     changed=1;return 0;
+}
+
+int adjtime(const struct timeval *d,struct timeval *old) {
+    (void)d;(void)old;mark('T');return again(ECANCELED);
 }
 
 // Script a partial PCM write, XRUN, suspended wait, prepare and restart.
@@ -143,6 +176,11 @@ int snd_pcm_set_params(void *p,int fmt,int mode,unsigned channels,unsigned rate,
 }
 long snd_pcm_writei(void *p,const void *data,unsigned long frames) {
     assert(p==&pcm && data);
+    if (test("auto-xrun")) {
+        if (!pcm++) { assert(frames==4800);state=3;return frames; }
+        if (state==4) return -EPIPE;
+        assert(frames==240 && prepared==1 && !started);return frames;
+    }
     if (test("late-pcm")) { late=1;mark('L');return frames; }
     switch (pcm++) {
     case 0: return frames;
@@ -154,10 +192,19 @@ long snd_pcm_writei(void *p,const void *data,unsigned long frames) {
     }
 }
 int snd_pcm_wait(void *p,int ms) { assert(p==&pcm && ms==10);return -ESTRPIPE; }
-int snd_pcm_state(void *p) { assert(p==&pcm);return state; }
+int snd_pcm_state(void *p) {
+    assert(p==&pcm);
+    if (test("auto-xrun") && state==3 && !started) { state=4;mark('X'); }
+    return state;
+}
 int snd_pcm_prepare(void *p) { assert(p==&pcm);prepared++;state=2;return 0; }
 int snd_pcm_start(void *p) { assert(p==&pcm && state==2);started++;state=3;return 0; }
 int snd_pcm_delay(void *p,long *n) {
+    if (test("auto-xrun")) {
+        if (state==4) return -EPIPE;
+        assert(state==3 && started==1 && prepared==1);
+        *n=60;mark('R');return 0;
+    }
     assert(p==&pcm && n && state==3 && started==2 && prepared==3);
     mark('A');return -ESTRPIPE;
 }

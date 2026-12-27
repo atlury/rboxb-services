@@ -16,14 +16,19 @@ extern service Clock {
 fn permitted(current:u64,earliest:u64)->bool {
     earliest>current && earliest-current<=60000000000
 }
-fn advance(utc:u64,end:u64) needs { Io,Clock } fails { std.os.Errno } {
+fn fresh_grant(end:u64,start:u64,prior:u64) needs { Io } fails { std.os.Errno } {
+    authorized(end)?
+    // The poll budget is monotonic. The sample lifetime also includes suspend.
+    check(timely(start,prior,stamp(BOOTTIME)?))?
+}
+fn advance(utc:u64,end:u64,start:u64,finish:u64) needs { Io,Clock } fails { std.os.Errno } {
     // Add a positive delta to the kernel's current time. A scheduling
     // delay after sampling must never turn this into a backward step.
-    authorized(end)?
     let local=stamp(0)?
     check(permitted(local,utc))?
     let delta=utc-local
     let ts=ClockStep { sec:(delta/1000000000).to_i64(),nsec:(delta%1000000000).to_i64() }
+    fresh_grant(end,start,finish)?
     let _=Clock.step(0,mut ts)?
 }
 const MAX_RTT:u64=2000
@@ -154,7 +159,7 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
         check(timely(start,start,finish) && utc>=1577836800000000000 && utc<4102444800000000000)?
         check(utc>last)?
         last=utc
-        if apply { advance(utc,end)? }
+        if apply { advance(utc,end,start,finish)? }
         if adjust {
             let local=stamp(0)?
             let current=stamp(BOOTTIME)?
@@ -168,7 +173,7 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
             older=prev;prev=change
             if us!=0 {
                 let delta=Adjustment { usec:us };let prior=Adjustment {}
-                authorized(end)?
+                fresh_grant(end,start,current)?
                 let _=Clock.slew(mut delta,mut prior)?
                 older=0;prev=0
             }

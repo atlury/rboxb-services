@@ -32,7 +32,15 @@ fn packet_ms(t:u64,end:u64)->i32 {
     let ms=1+(end-t-1)/1000000
     if ms>2147483647 { 2147483647 } else { ms.to_i32() }
 }
+// For both seat and action executables, require some execute bit and
+// reject set-ID or group/other write permission.
+fn applet_mode(mode:u64)->bool { mode&3090==0 && mode&73!=0 }
 fn packet_counterexample()->u64 {
+    for mode:u64 in 0..4096 {
+        let executable=mode%2==1 || mode/8%2==1 || mode/64%2==1
+        let safe=mode<1024 && mode/16%2==0 && mode/2%2==0
+        if applet_mode(mode)!=(safe && executable) { return 6200+mode }
+    }
     for t in [2147483646000001u64,2147483647000000u64,2147483647000001u64] {
         if packet_ms(0,t)!=2147483647 { return 6110 }
     }

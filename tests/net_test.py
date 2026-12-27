@@ -61,6 +61,40 @@ def transfer(kind,*links):
         assert [p.wait(5) for p in procs]==[0,0]
     print(kind,'duplex, byte equality and half-close OK')
 
+def benchmark(kind,*links):
+    # Measure established loopback streams with one in-flight request.
+    import json, statistics
+    def receive(fd,size):
+        data=bytearray()
+        while len(data)<size:
+            part=fd.recv(size-len(data))
+            if not part:raise EOFError(kind)
+            data.extend(part)
+        return data
+    with pair(kind,*links) as (a,b,_),ThreadPoolExecutor(1) as pool:
+        rtt=[]
+        for i in range(51):
+            message=bytes([i])*128
+            start=time.perf_counter_ns()
+            a.sendall(message)
+            b.sendall(receive(b,len(message)))
+            echo=receive(a,len(message))
+            if echo!=message:raise ValueError(kind)
+            rtt.append((time.perf_counter_ns()-start)/1000)
+        payload=bytes(range(256))*1024
+        bulk=[]
+        for _ in range(6):
+            start=time.perf_counter_ns()
+            sent=pool.submit(a.sendall,payload)
+            data=receive(b,len(payload))
+            sent.result()
+            elapsed=time.perf_counter_ns()-start
+            if data!=payload:raise ValueError(kind)
+            bulk.append(len(payload)*1e9/elapsed/1048576)
+    # Exclude the handshake and first bulk transfer.
+    print(json.dumps(dict(transport=kind,rtt_128B_median_us=round(statistics.median(rtt[1:]),1),
+        rtt_128B_p95_us=round(sorted(rtt[1:])[47],1),bulk_256KiB_MiB_s=round(statistics.median(bulk[1:]),2))))
+
 def iwarp():
     transfer('iwarp',tcp())
     for reply in (b'bad', b'MPA ID Rep Frame\x40\1\0\0'+b'\x00\x12\x41\x43'+bytes(20)):
@@ -256,6 +290,10 @@ if __name__=='__main__':
     if len(sys.argv)==3 and sys.argv[2]=='--homa':
         transfer('homa',*homa())
         desktop('homa',homa)
+    elif sys.argv[2:]==['--bench']:
+        benchmark('iwarp',tcp())
+        benchmark('rist',udp(),udp())
+        benchmark('quic',udp(),pins(provision()))
     elif sys.argv[2:]==['--deadline']:
         partial_record()
     elif len(sys.argv)==2:
@@ -273,4 +311,4 @@ if __name__=='__main__':
         with pair('quic',udp(),pins(keys,True)) as (a,b,ps):
             assert ps[0].wait(4)==1 and a.recv(1)==b''
         print('quic wrong TLS pin refused')
-    else:raise SystemExit('usage: net_test.py BIN [--homa|--deadline]')
+    else:raise SystemExit('usage: net_test.py BIN [--homa|--deadline|--bench]')
