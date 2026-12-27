@@ -1,0 +1,76 @@
+namespace driver
+
+@derive(Copy)
+struct DesktopPeer { child:Child,input:i32,output:i32,err:i32 }
+fn stream_peer(fd:i32,role:str,other:str,mode:str)->DesktopPeer needs { OS,std.mem.Arena } {
+    let input=pipe_pair()
+    let output=pipe_pair()
+    let err=pipe_pair()
+    let seed=open("$role.seed",0)
+    let pin=open("$other.pub",0)
+    let child=launch("stream",role,mode,[seed,pin,-1i32,-1i32,fd],input.a,output.b,err.b)
+    for file in [seed,pin,fd,input.a,output.b,err.b] { close(file) }
+    DesktopPeer { child,input:input.b,output:output.a,err:err.a }
+}
+fn pipe_read(mut fd:i32,mut out:std.bytes.Bytes) needs { OS,std.mem.Arena } {
+    let chunk=[0u8;16384]
+    let n=OS.read(fd,mut chunk)
+    assert n>=0
+    if n==0 { close(fd);fd= -1 }
+    else { out.push_bytes(chunk[..n.to_u64()]) }
+}
+// Drain stdout and diagnostics while writing at most PIPE_BUF at a time.
+// Wrong-pin refusal may close stdin early. Still check both exit statuses.
+fn communicate(peer:DesktopPeer,data:[u8],code:i32)->std.bytes.Bytes needs { OS,std.mem.Arena } {
+    let end=deadline(10000)
+    let input=peer.input
+    let output=peer.output
+    let err=peer.err
+    let at=0u64
+    let out=std.bytes.Bytes.new()
+    let log=std.bytes.Bytes.new()
+    while input>=0 || output>=0 || err>=0 {
+        if input>=0 && at==data.len { close(input);input= -1 }
+        if input<0 && output<0 && err<0 { break }
+        let fds=watches(input,output,err)
+        fds.a.events=4
+        let ms=remaining(end)
+        assert ms>0 && OS.poll(mut fds,3,ms)>0
+        if fds.a.ready!=0 {
+            let n=OS.write(input,data[at..std.num.min(at+4096,data.len)])
+            if n<=0 { assert code==1;close(input);input= -1 }
+            else { at+=n.to_u64() }
+        }
+        if fds.b.ready!=0 { pipe_read(mut output,mut out) }
+        if fds.c.ready!=0 { pipe_read(mut err,mut log) }
+    }
+    let ms=remaining(end)
+    assert ms>0
+    let status=status_of(peer.child,ms.to_u64())
+    if status!=code*256 { write_all(2,log.view_of());assert false }
+    out
+}
+fn encrypted(name:str) needs { OS,std.mem.Arena } {
+    let pic=std.bytes.Bytes.new()
+    pic.push_bytes(b"RBA1")
+    pic.push_u16_le(64)
+    pic.push_u16_le(32)
+    for i:u64 in 0..2048 { pic.push_bytes([5u8,33u8,51u8,255u8]) }
+    let data=std.bytes.Bytes.new()
+    for i:u64 in 0..3 { data.push_u32_le(pic.len().to_u32());data.push_bytes(pic.view_of()) }
+    for wrong in [false,true] {
+        let s=session(name,links(name,false))
+        let viewer=stream_peer(s.a,"view",if wrong { "view" } else { "host" },"exact")
+        let host=stream_peer(s.b,"host","view","private")
+        let code=if wrong { 1i32 } else { 0i32 }
+        let old=OS.signal(13,1)
+        let _=communicate(host,data.view_of(),code)
+        let got=communicate(viewer,b"",code)
+        let _=OS.signal(13,old)
+        if wrong { assert got.is_empty() }
+        else { assert std.bytes.eq(got.view_of(),data.view_of()) }
+        stop(s.client,5000)
+        stop(s.server,5000)
+    }
+    say("$name rbd-stream encrypted frames and wrong peer refusal OK")
+}

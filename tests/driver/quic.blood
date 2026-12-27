@@ -1,0 +1,170 @@
+namespace driver
+
+// Two connected UDP pairs expose both directions without inspecting keys.
+@derive(Copy)
+struct Relay { x:i32,y:i32,ends:Pair }
+fn relay_pair()->Relay needs { OS,std.mem.Arena } {
+    let left=udp()
+    let right=udp()
+    Relay { x:left.b,y:right.a,ends:Pair { a:left.a,b:right.b } }
+}
+fn relay_close(r:Relay) needs { OS,std.mem.Arena } { close(r.x);close(r.y) }
+fn destination(r:Relay,src:i32)->i32 { if src==r.x { r.y } else { r.x } }
+fn forward(r:Relay,src:i32,data:[u8]) needs { OS,std.mem.Arena } { send(destination(r,src),data,3000) }
+fn receive_udp(fd:i32)->std.bytes.Bytes needs { OS,std.mem.Arena } { receive(fd,2048,3000) }
+fn relay_next(r:Relay,src:i32) needs { OS,std.mem.Arena } {
+    let data=receive_udp(src)
+    forward(r,src,data.view_of())
+}
+fn select_wire(r:Relay,end:u64)->i32 needs { OS,std.mem.Arena } {
+    let fds=watches(r.x,r.y,-1)
+    assert OS.poll(mut fds,2,remaining(end))>0 && now()<end
+    if fds.a.ready!=0 { r.x } else { r.y }
+}
+fn setup_loss(r:Relay,s:Session) needs { OS,std.mem.Arena } {
+    send(s.a,b"after loss",8000)
+    let end=deadline(14000)
+    let initials=0u64
+    loop {
+        let fds=watches(r.x,r.y,s.b)
+        assert OS.poll(mut fds,3,remaining(end))>0 && now()<end
+        if fds.c.ready!=0 {
+            expect(s.b,b"after loss",8000)
+            assert initials>=6
+            break
+        }
+        for watch in [fds.a,fds.b] {
+            if watch.ready==0 { continue }
+            let data=receive_udp(watch.fd)
+            if watch.fd==r.y && data.byte(0)&240==192 {
+                initials+=1
+                if initials>=3 && initials<=5 { continue }
+            }
+            forward(r,watch.fd,data.view_of())
+        }
+    }
+    stop_both(s)
+    say("quic setup recovers after losing three consecutive server Initials")
+}
+fn delivery(r:Relay,s:Session) needs { OS,std.mem.Arena } {
+    let payload=sequence(1024)
+    send(s.a,payload.view_of(),8000)
+    let end=deadline(6000)
+    loop {
+        let src=select_wire(r,end)
+        let data=receive_udp(src)
+        forward(r,src,data.view_of())
+        if src==r.x && data.byte(0)&128==0 && data.len()>900 { break }
+    }
+    // Delay the first ACK until the retry. Drop that retry.
+    expect(s.b,payload.view_of(),8000)
+    let reply=receive_udp(r.y)
+    send(s.a,b"tail",8000)
+    let retry=receive_udp(r.x)
+    assert retry.len()>900
+    send(r.x,reply.view_of(),3000)
+    let progress=false
+    for i:u64 in 0..10 {
+        let next=receive_udp(r.x)
+        if next.len()<900 {
+            send(r.y,next.view_of(),3000)
+            progress=true
+            break
+        }
+    }
+    assert progress
+    expect(s.b,b"tail",8000)
+    relay_next(r,r.y)
+    // Server FIN first, then lose the ACK of the client's FIN. Require
+    // another ACK while the server remains in bounded linger.
+    finish_write(s.b)
+    relay_next(r,r.y)
+    eof(s.a,8000)
+    relay_next(r,r.x)
+    finish_write(s.a)
+    relay_next(r,r.x)
+    eof(s.b,8000)
+    let _=receive_udp(r.y)
+    relay_next(r,r.x)
+    relay_next(r,r.y)
+    success(s)
+    say("quic delayed ACK, lost retry, byte order and final ACK recovery OK")
+}
+fn reordered_window(r:Relay,s:Session,split:bool) needs { OS,std.mem.Arena } {
+    let end=deadline(12000)
+    let opener=false
+    let reply=std.bytes.Bytes.new()
+    let delayed=std.bytes.Bytes.new()
+    loop {
+        let src=select_wire(r,end)
+        let data=receive_udp(src)
+        if data.byte(0)&128==0 {
+            if src==r.x && data.len()==33 {
+                if !reply.is_empty() { delayed=data;break }
+                opener=true
+            }
+            if src==r.y && opener && data.len()==34 { reply=data;continue }
+        }
+        forward(r,src,data.view_of())
+    }
+    let content=std.bytes.Bytes.new()
+    for i:u64 in 0..15 { content.resize((i+1)*1100,i.to_u8()) }
+    send(s.a,content.view_of(),8000)
+    send(r.x,reply.view_of(),3000)
+    // Allow seven segments through and hold the following full window.
+    let sent=0u64
+    let flight:Vec<std.bytes.Bytes>=Vec.new()
+    while flight.len()<8 {
+        let src=select_wire(r,end)
+        let data=receive_udp(src)
+        if src==r.x && data.byte(0)&128==0 && data.len()>1100 {
+            sent+=1
+            if sent>7 { flight.push(data);continue }
+        }
+        forward(r,src,data.view_of())
+        if sent==1 && !delayed.is_empty() {
+            send(r.y,delayed.view_of(),3000)
+            delayed.clear()
+        }
+    }
+    for i:u64 in 0..7 { send(r.y,flight[7-i].view_of(),3000) }
+    send(r.y,flight[7].view_of(),3000)
+    expect(s.b,content.view_of()[..7700],8000)
+    let retries:Vec<std.bytes.Bytes>=Vec.new()
+    let count=if split { 3u64 } else { 2u64 }
+    while retries.len()<count {
+        let src=select_wire(r,end)
+        let data=receive_udp(src)
+        if src==r.x && data.byte(0)&128==0 && data.len()>1100 { retries.push(data) }
+        else { forward(r,src,data.view_of()) }
+    }
+    // Fresh number for a buffered segment, then fill the oldest gap.
+    send(r.y,retries[count-1].view_of(),3000)
+    send(r.y,retries[0].view_of(),3000)
+    expect(s.b,content.view_of()[7700..],8000)
+    send(s.a,b"end",8000)
+    let replies=0u64
+    loop {
+        let src=select_wire(r,end)
+        let data=receive_udp(src)
+        if src==r.y && data.byte(0)&128==0 { assert data.len()==34;replies+=1 }
+        if src==r.x && data.byte(0)&128==0 && data.len()>1100 { continue }
+        forward(r,src,data.view_of())
+        if src==r.x && data.byte(0)&128==0 && data.len()<100 { break }
+    }
+    assert replies==(if split { 3u64 } else { 1u64 })
+    expect(s.b,b"end",8000)
+    stop_both(s)
+    say("quic eight-slot reorder, gap recovery, duplicate segment and late opener OK")
+}
+fn quic_case(phase:str) needs { OS,std.mem.Arena } {
+    let r=relay_pair()
+    let s=session("quic",Link { data:r.ends,aux:pins(false) })
+    if phase=="setup" { setup_loss(r,s) }
+    else if phase=="delivery" { delivery(r,s) }
+    else {
+        assert phase=="reorder" || phase=="split"
+        reordered_window(r,s,phase=="split")
+    }
+    relay_close(r)
+}

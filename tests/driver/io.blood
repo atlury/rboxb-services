@@ -1,0 +1,208 @@
+namespace driver
+
+// The Linux test process owns its descriptors. Nothing here is linked into
+// the workers. Durations passed to the I/O helpers are milliseconds.
+@repr(C)
+@derive(Copy)
+struct Pair { a:i32= -1,b:i32= -1 }
+@repr(C)
+struct Status { value:i32=0 }
+@repr(C)
+@derive(Copy)
+struct Watch { fd:i32,events:i16=1,ready:i16=0 }
+@repr(C)
+struct Poll { a:Watch,b:Watch,c:Watch }
+@repr(C)
+struct Address { family:u16=2,port:u16=0,host:u32=0x0100007f,pad:u64=0 }
+@repr(C)
+struct Size { value:u32=16 }
+extern service OS {
+    fn signal(sig:i32,handler:u64)->u64 = "signal"
+    fn uid()->u32 = "getuid"
+    fn user()->u32 = "geteuid"
+    fn pid()->i32 = "getpid"
+    fn parent()->i32 = "getppid"
+    fn fork()->i32 = "fork"
+    fn exec(path:std.ffi.CStr,@ptr argv:[u64])->i32 = "execv"
+    fn quit(code:i32) = "_exit"
+    fn control(op:i32,...a:u64,b:u64,c:u64,d:u64)->i32 = "prctl"
+    fn wait(pid:i32,mut status:Status,opts:i32)->i32 = "waitpid"
+    fn kill(pid:i32,sig:i32)->i32 = "kill"
+    fn close(fd:i32)->i32 = "close"
+    fn close_range(first:u32,last:u32,flags:u32)->i32 = "close_range"
+    fn dup(fd:i32,dest:i32)->i32 = "dup2"
+    fn ctl(fd:i32,op:i32,...arg:i32)->i32 = "fcntl"
+    fn open(path:std.ffi.CStr,flags:i32,...mode:u32)->i32 = "open"
+    fn read(fd:i32,mut data:[u8])->i64 = "read"
+    fn write(fd:i32,data:[u8])->i64 = "write"
+    fn pipe(mut ends:Pair)->i32 = "pipe"
+    fn poll(mut set:Poll,n:u64,ms:i32)->i32 = "poll"
+    fn time(clock:i32,mut ts:std.os.Timespec)->i32 = "clock_gettime"
+    fn socket(domain:i32,kind:i32,protocol:i32)->i32 = "socket"
+    fn pair(domain:i32,kind:i32,protocol:i32,mut ends:Pair)->i32 = "socketpair"
+    fn bind(fd:i32,addr:Address,len:u32)->i32 = "bind"
+    fn connect(fd:i32,addr:Address,len:u32)->i32 = "connect"
+    fn listen(fd:i32,count:i32)->i32 = "listen"
+    fn accept(fd:i32,mut addr:Address,mut len:Size)->i32 = "accept"
+    fn local(fd:i32,mut addr:Address,mut len:Size)->i32 = "getsockname"
+    fn option(fd:i32,level:i32,key:i32,value:Status,len:u32)->i32 = "setsockopt"
+    fn recv(fd:i32,mut data:[u8],flags:i32)->i64 = "recv"
+    fn send(fd:i32,data:[u8],flags:i32)->i64 fails { std.os.Errno } = "send"
+    fn shutdown(fd:i32,how:i32)->i32 = "shutdown"
+    fn sendto(fd:i32,data:[u8],flags:i32,addr:Address,n:u32)->i64 = "sendto"
+    fn recvfrom(fd:i32,mut data:[u8],flags:i32,mut addr:Address,mut n:Size)->i64 = "recvfrom"
+    fn rename(src:std.ffi.CStr,dst:std.ffi.CStr)->i32 = "rename"
+    fn unlink(path:std.ffi.CStr)->i32 = "unlink"
+    fn chmod(path:std.ffi.CStr,mode:u32)->i32 = "chmod"
+    fn symlink(target:std.ffi.CStr,link:std.ffi.CStr)->i32 = "symlink"
+    fn fifo(path:std.ffi.CStr,mode:u32)->i32 = "mkfifo"
+}
+const SECOND:u64=1000000000
+fn stamp(clock:i32)->u64 needs { OS,std.mem.Arena } {
+    let ts=std.os.Timespec { sec:0,nsec:0 }
+    assert OS.time(clock,mut ts)==0
+    ts.sec.to_u64()*SECOND+ts.nsec.to_u64()
+}
+fn now()->u64 needs { OS,std.mem.Arena } { stamp(1) }
+fn deadline(ms:u64)->u64 needs { OS,std.mem.Arena } { now()+ms*1000000 }
+fn remaining(end:u64)->i32 needs { OS,std.mem.Arena } {
+    let t=now()
+    if t>=end { 0 } else { ((end-t+999999)/1000000).to_i32() }
+}
+fn watches(a:i32,b:i32,c:i32)->Poll {
+    Poll { a:Watch {fd:a},b:Watch {fd:b},c:Watch {fd:c} }
+}
+fn delay(ms:i32) needs { OS,std.mem.Arena } {
+    let s=watches(-1,-1,-1)
+    assert OS.poll(mut s,0,ms)==0
+}
+fn available(fd:i32,ms:i32)->bool needs { OS,std.mem.Arena } {
+    let s=watches(fd,-1,-1)
+    let n=OS.poll(mut s,1,ms)
+    assert n>=0 && s.a.ready&32==0
+    n==1
+}
+fn ready(fd:i32,write:bool,end:u64) needs { OS,std.mem.Arena } {
+    let s=watches(fd,-1,-1)
+    if write { s.a.events=4 }
+    let t=remaining(end)
+    assert t>0 && OS.poll(mut s,1,t)==1 && s.a.ready&32==0
+}
+fn pair(kind:i32)->Pair needs { OS,std.mem.Arena } {
+    let p=Pair {}
+    assert OS.pair(1,kind,0,mut p)==0
+    p
+}
+fn pipe_pair()->Pair needs { OS,std.mem.Arena } {
+    let p=Pair {}
+    assert OS.pipe(mut p)==0
+    p
+}
+fn close(fd:i32) needs { OS,std.mem.Arena } { if fd>=0 { assert OS.close(fd)==0 } }
+fn finish_write(fd:i32) needs { OS,std.mem.Arena } { assert OS.shutdown(fd,1)==0 }
+fn write_all(fd:i32,data:[u8]) needs { OS,std.mem.Arena } {
+    let at=0u64
+    while at<data.len {
+        let n=OS.write(fd,data[at..])
+        assert n>0
+        at+=n.to_u64()
+    }
+}
+fn say(s:str) needs { OS,std.mem.Arena } { write_all(1,"$s\n") }
+fn read_all(fd:i32) -> std.bytes.Bytes needs { OS,std.mem.Arena } {
+    let result=std.bytes.Bytes.new()
+    let chunk=[0u8;16384]
+    loop {
+        let n=OS.read(fd,mut chunk)
+        assert n>=0
+        if n==0 { return result }
+        result.push_bytes(chunk[..n.to_u64()])
+    }
+}
+fn open(path:str,flags:i32)->i32 needs { OS,std.mem.Arena } {
+    let fd=OS.open(cs(path),flags,384)
+    assert fd>=0
+    fd
+}
+fn file(path:str)->std.bytes.Bytes needs { OS,std.mem.Arena } {
+    let fd=open(path,0)
+    let data=read_all(fd)
+    close(fd)
+    data
+}
+fn save(path:str,data:[u8]) needs { OS,std.mem.Arena } {
+    let fd=open(path,1|64|512)
+    write_all(fd,data)
+    close(fd)
+}
+fn send_once(fd:i32,data:[u8])->u64 needs { OS,std.mem.Arena } {
+    let n=try { OS.send(fd,data,64|16384)? } catch {
+        std.os.Errno { code }=>{ assert code==std.os.EAGAIN;return 0 },
+    }
+    assert n>0
+    n.to_u64()
+}
+fn send(fd:i32,data:[u8],ms:u64) needs { OS,std.mem.Arena } {
+    let at=0u64
+    let end=deadline(ms)
+    while at<data.len {
+        ready(fd,true,end)
+        at+=send_once(fd,data[at..])
+    }
+}
+fn receive(fd:i32,size:u64,ms:u64)->std.bytes.Bytes needs { OS,std.mem.Arena } {
+    let data=std.bytes.Bytes.zeroed(size)
+    ready(fd,false,deadline(ms))
+    let n=OS.recv(fd,mut data.slice_mut(0,size),64)
+    assert n>=0
+    data.truncate(n.to_u64())
+    data
+}
+fn packet(fd:i32,want:[u8],limit:u64,ms:u64) needs { OS,std.mem.Arena } {
+    let got=receive(fd,limit,ms)
+    assert std.bytes.eq(got.view_of(),want)
+}
+fn exact(fd:i32,n:u64,ms:u64)->std.bytes.Bytes needs { OS,std.mem.Arena } {
+    let result=std.bytes.Bytes.zeroed(n)
+    let at=0u64
+    let end=deadline(ms)
+    while at<n {
+        ready(fd,false,end)
+        let count=OS.recv(fd,mut result.slice_mut(at,n),64)
+        assert count>0
+        at+=count.to_u64()
+    }
+    result
+}
+fn expect(fd:i32,want:[u8],ms:u64) needs { OS,std.mem.Arena } {
+    let got=exact(fd,want.len,ms)
+    assert std.bytes.eq(got.view_of(),want)
+}
+fn eof(fd:i32,ms:u64) needs { OS,std.mem.Arena } { packet(fd,b"",1,ms) }
+fn drain(fd:i32,size:u64,ms:u64)->std.bytes.Bytes needs { OS,std.mem.Arena } {
+    let result=std.bytes.Bytes.new()
+    loop {
+        let data=receive(fd,size,ms)
+        if data.is_empty() { return result }
+        result.push_bytes(data.view_of())
+    }
+}
+fn repeat_byte(c:u8,n:u64)->std.bytes.Bytes {
+    let b=std.bytes.Bytes.new()
+    b.resize(n,c)
+    b
+}
+fn sequence(n:u64)->std.bytes.Bytes {
+    let b=std.bytes.Bytes.zeroed(n)
+    for i:u64 in 0..n { b.set(i,(i%256).to_u8()) }
+    b
+}
+fn config(data:[u8])->i32 needs { OS,std.mem.Arena } {
+    let p=pair(5)
+    send(p.a,data,6000)
+    close(p.a)
+    p.b
+}
+fn cs(s:str)->std.ffi.CStr needs { std.mem.Arena } {
+    try { std.ffi.CStr.from_str(s)? } catch { _=>{ assert false;c"" } }
+}

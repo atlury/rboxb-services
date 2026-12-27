@@ -1,0 +1,297 @@
+namespace driver
+
+fn startup_role(role:str,count:u64,invalid:bool) needs { OS,std.mem.Arena } {
+    let s=pair(5)
+    let fds=[-1i32;5]
+    fds[0]=s.b
+    for i:u64 in 1..count+1 {
+        fds[i]=open(if invalid && i==count { "/dev/null" } else { "/bin/true" },0)
+    }
+    let p=worker("services",role,"ipc",fds[..count+1])
+    if invalid {
+        close(s.a)
+        done(p,1,b"")
+    } else {
+        send(s.a,b"unknown",6000)
+        let reply=receive(s.a,4096,6000)
+        assert std.bytes.starts_with(reply.view_of(),b"Error")
+        close(s.a)
+        done(p,0,b"IW")
+    }
+}
+fn invalid_applet(path:str,flags:i32,mode:str) needs { OS,std.mem.Arena } {
+    let s=pair(5)
+    let p=worker("services","updates",mode,[s.b,open(path,flags)])
+    close(s.a)
+    done(p,1,b"")
+}
+fn interrupted_seat(activate:bool) needs { OS,std.mem.Arena } {
+    let s=pair(5)
+    if activate { send(s.a,b"A00000000",6000) }
+    let p=if activate { worker("seat","activate","seat",[s.b]) }
+        else { worker("seat","suspend","late-seat",[s.b]) }
+    let data=receive(s.a,10,6000)
+    assert data.len()==9 && data.byte(0)==(if activate { 65u8 } else { 83u8 })
+    send(s.a,data.view_of(),6000)
+    if activate { done(p,0,b"IW") } else { done(p,1,b"L") }
+    close(s.a)
+}
+fn startup() needs { OS,std.mem.Arena } {
+    startup_role("drives",0,false)
+    startup_role("devices",0,false)
+    startup_role("updates",1,false)
+    startup_role("archives",3,false)
+    startup_role("archives",4,false)
+    let ids=pair(5)
+    let id_worker=worker("services","devices","ids",[ids.b])
+    send(ids.a,b"allow 2147483647",6000)
+    let valid=receive(ids.a,4096,6000)
+    assert std.bytes.starts_with(valid.view_of(),b"Error  Refresh")
+    send(ids.a,b"allow 2147483648",6000)
+    let invalid=receive(ids.a,4096,6000)
+    assert std.bytes.starts_with(invalid.view_of(),b"Error  Check")
+    close(ids.a)
+    done(id_worker,0,b"")
+    invalid_applet("/bin/true",2097152,"path")
+    let grow=pair(5)
+    let drives=worker("services","drives","grow",[grow.b])
+    send(grow.a,b"repair",6000)
+    let reply=receive(grow.a,4096,6000)
+    assert std.bytes.starts_with(reply.view_of(),b"Error")
+    exited(start("check-grow","",[]),0,5000)
+    close(grow.a)
+    done(drives,0,b"C")
+    for mode in [1i32,2i32] {
+        let s=pair(mode)
+        let p=worker("services","drives","ipc",[s.b])
+        close(s.a)
+        done(p,1,b"")
+    }
+    startup_role("devices",1,true)
+    startup_role("updates",1,true)
+    for count:u64 in 1..5 { startup_role("archives",count,true) }
+    for mode in [384u32,466u32] {
+        assert OS.chmod(c"applet",mode)==0
+        invalid_applet("applet",0,"ipc")
+    }
+    let s=pair(5)
+    let p=worker("services","drives","ipc",[s.b])
+    send(s.a,[120u8;161],6000)
+    done(p,1,b"I")
+    close(s.a)
+    interrupted_seat(true)
+    interrupted_seat(false)
+    say("Repair snapshot, USB identifier range, late seat reply, private channels, process controls, applet descriptors, truncation and interrupted packet IPC passed")
+}
+fn scripted_audio() needs { OS,std.mem.Arena } {
+    let x=pair(5)
+    let first=worker("audio","local","auto-xrun",[x.b])
+    pcm(x.a,4,0,6000)
+    pcm(x.a,19200,0,6000)
+    pcm(x.a,1,0,6000)
+    pcm(x.a,2,4800,6000)
+    pcm(x.a,960,0,6000)
+    pcm(x.a,2,4980,6000)
+    pcm(x.a,3,0,6000)
+    close(x.a)
+    done(first,0,b"XR")
+    say("ALSA auto-start, drain before START and recovery on next PCM passed")
+    let s=pair(5)
+    let p=worker("audio","local","audio",[s.b])
+    for record in [3u64,4u64,3u64,4u64,960u64,1u64,960u64,2u64,3u64,3u64] {
+        pcm(s.a,record,0,6000)
+    }
+    close(s.a)
+    done(p,0,b"IWA")
+    let nsec=pair(5)
+    let bad=worker("audio","local","nsec",[nsec.b])
+    send(nsec.a,[4u8],6000)
+    done(bad,1,b"")
+    close(nsec.a)
+    let late=pair(5)
+    let last=worker("audio","local","late-pcm",[late.b])
+    pcm(late.a,4,0,6000)
+    send(late.a,[0u8;960],6000)
+    done(last,1,b"L")
+    close(late.a)
+    say("Late PCM write, PCM reset before data, partial write, XRUN, suspension, restart and invalid timestamps passed")
+}
+fn worker_clock(mode:str) needs { OS,std.mem.Arena } {
+    let channel=pair(1)
+    let count=0u64
+    if mode=="time" {
+        assert OS.option(channel.b,1,7,Status { value:4096 },4)==0
+        assert OS.ctl(channel.b,4,2048)==0
+        loop {
+            let n=send_once(channel.b,[0u8;1024])
+            if n==0 { break }
+            count+=n
+        }
+        assert count>0
+    }
+    let net=tcp()
+    let ctl=pair(1)
+    let slew=mode=="slew"
+    let watch=if slew { "WATCH001" } else { "" }
+    let grant=if slew { "SLEW0001" } else { "ADVANCE1" }
+    let server=worker("time","server","server",[ctl.b,net.b,key_config("server.seed",watch)])
+    let client=worker("time","client",mode,[channel.b,net.a,key_config("server.pub",grant)])
+    if mode=="time" {
+        marker(client.log,66,5000)
+        let data=drain(channel.a,4096,6000)
+        assert data.len()==count+24
+        for i:u64 in 0..count { assert data.byte(i)==0 }
+        let utc=std.bytes.load_u64_be(data.view_of(),count)
+        let start=std.bytes.load_u64_be(data.view_of(),count+8)
+        let end=std.bytes.load_u64_be(data.view_of(),count+16)
+        assert utc>0 && start>0 && start<=end
+        done(client,0,b"WS")
+    } else if mode=="revoke" { done(client,1,b"X") }
+    else if mode=="closed-time" {
+        let report=exact(channel.a,24,6000)
+        assert report.len()==24
+        done(client,0,b"CA")
+    } else {
+        if slew {
+            let reports=exact(channel.a,48,6000)
+            assert reports.len()==48
+        }
+        done(client,1,b"B")
+        say("Suspended time sample refused before $grant")
+    }
+    if slew { stop(server,5000) } else { done(server,0,b"") }
+    close(channel.a)
+    close(ctl.a)
+}
+fn iwarp_worker(mode:str,local:bool) needs { OS,std.mem.Arena } {
+    let channel=pair(1)
+    let data=tcp()
+    let p=worker("iwarp","client",mode,[channel.b,data.a])
+    if mode=="late-iwarp" {
+        handshake(data.b,5000)
+        done(p,1,b"L")
+        say("Late iWARP negotiation reply refused")
+    } else {
+        handshake(data.b,6000)
+        let first=if local { channel.a } else { data.b }
+        let second=if local { data.b } else { channel.a }
+        finish_write(first)
+        eof(second,6000)
+        finish_write(second)
+        done(p,0,b"HD")
+        say("iWARP clean half-close across previous idle cutoff passed $local")
+    }
+    close(channel.a)
+    close(data.b)
+}
+fn rist_shutdown(linger:bool) needs { OS,std.mem.Arena } {
+    let x=pair(1)
+    let y=pair(1)
+    finish_write(x.a)
+    finish_write(y.a)
+    let s=launch_pair("rist",links("rist",false),x,y,
+        if linger { "linger" } else { "lose-report" },if linger { "server" } else { "late-refusal" })
+    eof(s.a,6000)
+    eof(s.b,6000)
+    if linger {
+        done(s.client,0,b"BD")
+        done(s.server,0,b"")
+        say("RIST late final report retained all four linger intervals")
+    } else {
+        done(s.client,0,b"D")
+        done(s.server,0,b"SR")
+    }
+    disconnect(s)
+}
+fn udp_shutdown() needs { OS,std.mem.Arena } {
+    let link=links("rist",false)
+    let local=pair(1)
+    let p=worker("rist","client","early-refusal",[local.b,link.data.a,link.aux.a])
+    done(p,1,b"E")
+    close(local.a)
+    close(link.data.b)
+    close(link.aux.b)
+    rist_shutdown(false)
+    let s=launch_pair("quic",links("quic",false),pair(1),pair(1),"queue-time","quic-end")
+    send(s.a,[0u8;1024],6000)
+    expect(s.b,[0u8;1024],6000)
+    finish_write(s.b)
+    eof(s.a,6000)
+    finish_write(s.a)
+    eof(s.b,6000)
+    done(s.client,0,b"QP")
+    done(s.server,0,b"DBR")
+    disconnect(s)
+    say("Direct UDP early refusal, lost final report, late refusal, queued data and final ACK pressure passed")
+}
+fn homa_fixture() needs { OS,std.mem.Arena } {
+    for fd in [OS.socket(2,2,0),bind_port(39000)] {
+        assert fd>=0
+        let channel=pair(1)
+        let p=worker("homa","client","homa",[channel.b,fd,homa_peer(21000)])
+        done(p,1,b"")
+        close(channel.a)
+    }
+    let left=bind_port(21000)
+    let right=bind_port(21000)
+    let a=endpoint(left)
+    let b=endpoint(right)
+    assert OS.sendto(left,b".",0,b,16)==1 && OS.sendto(right,b".",0,a,16)==1
+    let x=pair(1)
+    let y=pair(1)
+    send(x.a,b"left",6000)
+    send(y.a,b"right",6000)
+    finish_write(x.a)
+    finish_write(y.a)
+    let aux=Pair { a:homa_peer(network_order(b.port)),b:homa_peer(network_order(a.port)) }
+    let s=launch_pair("homa",Link { data:Pair { a:left,b:right },aux },x,y,"homa","homa")
+    expect(s.a,b"right",6000)
+    eof(s.a,6000)
+    expect(s.b,b"left",6000)
+    eof(s.b,6000)
+    done(s.client,0,b"HEJF")
+    done(s.server,0,b"HEJF")
+    disconnect(s)
+    say("Simulated Homa mutual request and reply pressure, unrelated two-page RPC, page return and bound port checks passed")
+}
+fn inbound_quic(mode:str) needs { OS,std.mem.Arena } {
+    let s=launch_pair("quic",links("quic",false),pair(1),pair(1),"normal",mode)
+    send(s.a,b"one",6000)
+    expect(s.b,b"one",6000)
+    finish_write(s.a)
+    finish_write(s.b)
+    eof(s.a,6000)
+    eof(s.b,6000)
+    done(s.client,0,b"")
+    done(s.server,0,b"J")
+    disconnect(s)
+    say("$mode delivery across previous idle cutoff passed")
+}
+fn pressure(name:str,events:[u8]) needs { OS,std.mem.Arena } {
+    let link=links(name,false)
+    let x=pair(1)
+    let y=pair(1)
+    for fd in [x.a,y.a] { send(fd,b"one",6000);finish_write(fd) }
+    let s=launch_pair(name,link,x,y,name,name)
+    for fd in [s.a,s.b] { expect(fd,b"one",6000);eof(fd,6000) }
+    finished(s.client,0,events,true)
+    finished(s.server,0,events,true)
+    disconnect(s)
+    say("$name data and control send pressure passed")
+}
+fn network_workers() needs { OS,std.mem.Arena } {
+    for mode in ["time","revoke","closed-time"] { worker_clock(mode) }
+    say("Controller revocation before simulated clock change, one approved change, full report socket, interrupted and short writes passed")
+    worker_clock("suspend")
+    worker_clock("slew")
+    iwarp_worker("half",true)
+    iwarp_worker("half",false)
+    rist_shutdown(true)
+    udp_shutdown()
+    pressure("iwarp",b"J")
+    pressure("rist",b"DRJ")
+    pressure("quic",b"DJ")
+    inbound_quic("quic-rx")
+    inbound_quic("quic-ack")
+    say("Homa, iWARP, RIST and QUIC started at 14.95 s and retried after 15 s")
+}

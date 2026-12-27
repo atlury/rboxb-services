@@ -1,0 +1,174 @@
+namespace driver
+
+// Independent RBD1 peer. Do not import encoding or validation from the worker.
+const PEER:u32=0xffff0010
+fn rtp(fd:i32,serial:u32,body:[u8],retry:bool) needs { OS,std.mem.Arena } {
+    let out=std.bytes.Bytes.new()
+    out.push_byte(128)
+    out.push_byte(if body.len==0 { 224u8 } else { 96u8 })
+    out.push_u16_be(((65535+serial)%65536).to_u16())
+    out.push_u32_be(90000+serial*3000)
+    out.push_u32_be(if retry { PEER+1 } else { PEER })
+    out.push_u32_be(serial)
+    out.push_bytes(body)
+    send(fd,out.view_of(),3000)
+}
+fn report(source:u32,sent:u32,target:u32,credit:u32,pid:i32,mask:u16)->std.bytes.Bytes {
+    let out=std.bytes.Bytes.new()
+    out.push_u32_be(0x80c90001)
+    out.push_u32_be(source)
+    out.push_u32_be(0x81ca0004)
+    out.push_u32_be(source)
+    out.push_u16_be(0x0108)
+    out.push_hex(source.to_u64(),8,.Lower)
+    out.push_u16_be(0)
+    out.push_u32_be(0x80cc0005)
+    out.push_u32_be(source)
+    out.push_bytes(b"RBD1")
+    out.push_u32_be(sent)
+    out.push_u32_be(target)
+    out.push_u32_be(credit)
+    if pid>=0 {
+        out.push_u32_be(0x81cd0003)
+        out.push_u32_be(source)
+        out.push_u32_be(target)
+        out.push_u16_be(pid.to_u16())
+        out.push_u16_be(mask)
+    }
+    out
+}
+fn ports()->Pair needs { OS,std.mem.Arena } {
+    for i:u64 in 0..32 {
+        let data=loopback(2,0,0)
+        assert data>=0
+        let port=network_order(endpoint(data).port)
+        if port%2==0 {
+            let ctrl=loopback(2,0,port+1)
+            if ctrl>=0 { return Pair { a:data,b:ctrl } }
+        }
+        close(data)
+    }
+    assert false
+    Pair {}
+}
+@derive(Copy)
+struct Rist { app:i32,data:i32,ctrl:i32,id:u32,child:Child }
+fn rist_session()->Rist needs { OS,std.mem.Arena } {
+    let channel=pair(1)
+    let local=ports()
+    let remote=ports()
+    connect_pair(local.a,remote.a)
+    connect_pair(local.b,remote.b)
+    let child=start("rist","client",[channel.b,remote.a,remote.b])
+    let hello=receive(local.b,2048,3000)
+    assert hello.len()>=8
+    let id=std.bytes.load_u32_be(hello.view_of(),4)
+    let want=report(id,0,0,0,-1,0)
+    assert id%4==2 && std.bytes.eq(hello.view_of(),want.view_of())
+    Rist { app:channel.a,data:local.a,ctrl:local.b,id,child }
+}
+fn close_rist(s:Rist) needs { OS,std.mem.Arena } { close(s.app);close(s.data);close(s.ctrl) }
+fn next_report(ctrl:i32,want:std.bytes.Bytes) needs { OS,std.mem.Arena } {
+    for i:u64 in 0..12 {
+        let got=receive(ctrl,2048,3000)
+        if std.bytes.eq(got.view_of(),want.view_of()) { return }
+    }
+    assert false
+}
+fn credit(s:Rist,sent:u32,value:u32) needs { OS,std.mem.Arena } {
+    let rr=report(PEER,sent,s.id,value,-1,0)
+    send(s.ctrl,rr.view_of(),3000)
+}
+fn original(s:Rist,serial:u32,body:[u8])->std.bytes.Bytes needs { OS,std.mem.Arena } {
+    let data=receive(s.data,2048,3000)
+    assert data.len()>=16 && data.byte(0)==128 && data.byte(1)==(if body.len==0 { 224u8 } else { 96u8 })
+    assert std.bytes.load_u32_be(data.view_of(),8)==s.id && std.bytes.load_u32_be(data.view_of(),12)==serial
+    assert std.bytes.load_u16_be(data.view_of(),2).to_u32()==((s.id>>16)+serial)%65536
+    assert std.bytes.eq(data.view_of()[16..],body)
+    data
+}
+fn interop() needs { OS,std.mem.Arena } {
+    let s=rist_session()
+    let originals:Vec<std.bytes.Bytes>=Vec.new()
+    for serial:u32 in 0..32 {
+        let body=repeat_byte(serial.to_u8(),if serial==0 { 1184u64 } else { 9u64 })
+        send(s.app,body.view_of(),3000)
+        originals.push(original(s,serial,body.view_of()))
+    }
+    finish_write(s.app)
+    next_report(s.ctrl,report(s.id,32,0,0,-1,0))
+    assert !available(s.data,40)
+    // The only byte changed on retransmission is the SSRC retry bit.
+    let nack=report(PEER,0,s.id,0,(s.id>>16).to_i32(),0x8002)
+    send(s.ctrl,nack.view_of(),3000)
+    for i in [0u64,2u64,16u64] {
+        let want=originals[i].clone()
+        want.set(11,want.byte(11)|1)
+        packet(s.data,want.view_of(),2048,3000)
+    }
+    credit(s,0,32)
+    let _=original(s,32,b"")
+    credit(s,6,33)
+    let chunks=["one","two","three","four","five",""]
+    for i in [2u64,5u64,4u64,2u64] { rtp(s.data,i.to_u32(),chunks[i],false) }
+    next_report(s.ctrl,report(s.id,33,PEER,0,65535,5))
+    assert !available(s.app,0)
+    for i:u64 in 0..2 { rtp(s.data,i.to_u32(),chunks[i],true) }
+    next_report(s.ctrl,report(s.id,33,PEER,3,2,0))
+    expect(s.app,b"onetwothree",3000)
+    rtp(s.data,3,chunks[3],true)
+    next_report(s.ctrl,report(s.id,33,PEER,6,-1,0))
+    let tail=drain(s.app,128,3000)
+    assert std.bytes.eq(tail.view_of(),b"fourfive")
+    exited(s.child,0,3000)
+    close_rist(s)
+    say("rist independent RBD1 peer, 32-slot credit, NACK, sequence wrap and ordered FIN passed")
+}
+fn pacing() needs { OS,std.mem.Arena } {
+    let s=rist_session()
+    rtp(s.data,1,b"x",false)
+    let wanted=report(s.id,0,PEER,0,65535,0)
+    next_report(s.ctrl,wanted)
+    let start=now()
+    for i:u64 in 0..6 {
+        let until=deadline(1000)
+        let found=false
+        while now()<until {
+            credit(s,2,0)
+            if available(s.ctrl,4) {
+                let got=receive(s.ctrl,2048,3000)
+                if std.bytes.eq(got.view_of(),wanted.view_of()) { found=true;break }
+            }
+        }
+        assert found
+    }
+    assert now()-start>=160000000 && running(s.child)
+    stop(s.child,3000)
+    close_rist(s)
+}
+fn rist_limit(mode:str) needs { OS,std.mem.Arena } {
+    let s=rist_session()
+    let start=now()
+    if mode=="credit" {
+        send(s.app,b"x",3000)
+        let _=original(s,0,b"x")
+    }
+    for i:u32 in 0..7 {
+        if mode=="gap" {
+            send(s.app,b"y",3000)
+            let _=original(s,i,b"y")
+            credit(s,1,i+1)
+        } else if mode=="credit" {
+            rtp(s.data,i,b"z",false)
+            expect(s.app,b"z",3000)
+        } else {
+            assert mode=="idle"
+            credit(s,0,0)
+        }
+        if i<6 { delay(2000) }
+    }
+    exited(s.child,1,8000)
+    let elapsed=now()-start
+    assert elapsed>14*SECOND && elapsed<20*SECOND
+    close_rist(s)
+}

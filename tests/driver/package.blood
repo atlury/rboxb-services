@@ -1,0 +1,9 @@
+Package {
+    name:"driver",entry:"driver.main",caps:[.Env],
+    ffi:Ffi { symbols:[
+        "signal","getuid","geteuid","getpid","getppid","fork","execv","_exit","prctl","waitpid","kill",
+        "close","close_range","dup2","fcntl","open","read","write","pipe","poll","clock_gettime",
+        "socket","socketpair","bind","connect","listen","accept","getsockname","setsockopt",
+        "recv","send","shutdown","sendto","recvfrom","rename","unlink","chmod","symlink","mkfifo"
+    ] }
+}

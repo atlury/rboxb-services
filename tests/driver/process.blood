@@ -1,0 +1,106 @@
+namespace driver
+
+@derive(Copy)
+struct Child { pid:i32,log:i32= -1 }
+
+// Use a single-threaded test parent and a private descriptor table. If a
+// check traps, even a worker blocked in the kernel loses its supervisor.
+fn fork_child()->i32 needs { OS,std.mem.Arena } {
+    let parent=OS.pid()
+    let pid=OS.fork()
+    assert pid>=0
+    if pid==0 {
+        if OS.control(1,9,0,0,0)!=0 || OS.parent()!=parent { OS.quit(126) }
+    }
+    pid
+}
+fn launch(name:str,role:str,fixture:str,fds:[i32],input:i32,output:i32,err:i32)->Child needs { OS,std.mem.Arena } {
+    let script=c"source \"\x24RBD_TESTS/launch.sh\""
+    let args=[c"bash".as_ptr(),c"-ec".as_ptr(),script.as_ptr(),c"launch".as_ptr(),
+        cs(name).as_ptr(),cs(role).as_ptr(),cs(fixture).as_ptr(),0u64]
+    let pid=fork_child()
+    if pid==0 {
+        // Copy everything above the target range first, including stdio.
+        let copies=[-1i32;8]
+        assert fds.len<=5
+        for i:u64 in 0..3+fds.len {
+            let fd=if i==0 { input } else if i==1 { output } else if i==2 { err } else { fds[i-3] }
+            if fd>=0 {
+                copies[i]=OS.ctl(fd,1030,20) // F_DUPFD_CLOEXEC
+                if copies[i]<0 { OS.quit(126) }
+            }
+        }
+        if OS.close_range(3,19,0)!=0 { OS.quit(126) }
+        for i:u64 in 0..3+fds.len {
+            if copies[i]>=0 && OS.dup(copies[i],i.to_i32())!=i.to_i32() { OS.quit(126) }
+        }
+        if OS.close_range(20,4294967295,0)!=0 { OS.quit(126) }
+        let _=OS.exec(c"/bin/bash",args)
+        OS.quit(126)
+    }
+    Child { pid }
+}
+fn start(name:str,role:str,fds:[i32])->Child needs { OS,std.mem.Arena } {
+    let proc=launch(name,role,"",fds,-1,-1,-1)
+    for fd in fds { close(fd) }
+    proc
+}
+fn worker(name:str,role:str,fixture:str,fds:[i32])->Child needs { OS,std.mem.Arena } {
+    let pipe=pipe_pair()
+    let null=open("/dev/null",0)
+    let child=launch(name,role,fixture,fds,null,-1,pipe.b)
+    close(null)
+    close(pipe.b)
+    for fd in fds { close(fd) }
+    Child { pid:child.pid,log:pipe.a }
+}
+fn running(p:Child)->bool needs { OS,std.mem.Arena } {
+    let status=Status {}
+    OS.wait(p.pid,mut status,1)==0
+}
+fn status_of(p:Child,ms:u64)->i32 needs { OS,std.mem.Arena } {
+    let end=deadline(ms)
+    let status=Status {}
+    loop {
+        let got=OS.wait(p.pid,mut status,1)
+        if got==p.pid { return status.value }
+        if got!=0 || now()>=end {
+            if got==0 {
+                let _=OS.kill(p.pid,9)
+                let _=OS.wait(p.pid,mut status,0)
+            }
+            assert false
+            return -1
+        }
+        delay(1)
+    }
+}
+fn exited(p:Child,code:i32,ms:u64) needs { OS,std.mem.Arena } {
+    let status=status_of(p,ms)
+    if status!=code*256 {
+        let pid=p.pid
+        write_all(2,"child $pid wait status $status, expected exit $code\n")
+        assert false
+    }
+}
+// Use only for live, unreaped children. SIGKILL also covers a child
+// exiting between WNOHANG and kill.
+fn stop(p:Child,ms:u64) needs { OS,std.mem.Arena } {
+    if running(p) {
+        let _=OS.kill(p.pid,9)
+        let _=status_of(p,ms)
+    }
+    close(p.log)
+}
+fn finished(p:Child,code:i32,events:[u8],unordered:bool) needs { OS,std.mem.Arena } {
+    exited(p,code,6000)
+    let log=read_all(p.log)
+    close(p.log)
+    if unordered {
+        let counts=[0i32;256]
+        for b in log.view_of() { counts[b.to_u64()]+=1 }
+        for b in events { counts[b.to_u64()]-=1 }
+        for n in counts { assert n==0 }
+    } else { assert std.bytes.eq(log.view_of(),events) }
+}
+fn done(p:Child,code:i32,events:[u8]) needs { OS,std.mem.Arena } { finished(p,code,events,false) }

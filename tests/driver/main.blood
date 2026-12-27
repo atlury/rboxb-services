@@ -1,0 +1,39 @@
+namespace driver
+
+// All entry points are invoked by the Bash runners in isolated Linux trees.
+pub fn main()->u8 needs { std.sys.Env } {
+    let args=std.os.args()
+    if args.len()==0 { return 2 }
+    let op=args[0]
+    let arg=if args.len()>1 { args[1].clone() } else { "" }
+    provide { OS,std.mem.Arena } {
+        if OS.uid()==0 || OS.user()!=OS.uid() { return 1 }
+        if op=="service" { service_case(arg) }
+        else if op=="request" { service_request(arg,args.len()==3 && args[2]=="ntp") }
+        else if op=="ustar" { ustar(arg=="symlink") }
+        else if op=="payload" { let bytes=sequence(10240);write_all(1,bytes.view_of()) }
+        else if op=="desktop" { desktop(arg) }
+        else if op=="seat-refusals" { seat_refusals() }
+        else if op=="managed" { managed(arg) }
+        else if op=="seat-audio" { seat_audio() }
+        else if op=="startup" { startup() }
+        else if op=="audio" { scripted_audio() }
+        else if op=="negotiation" { iwarp_worker("late-iwarp",false);homa_fixture() }
+        else if op=="network-workers" { network_workers() }
+        else if op=="wrong-links" { wrong_links() }
+        else if op=="iwarp" { iwarp() }
+        else if op=="partial" { partial_record(arg=="coalesced") }
+        else if op=="transfer" { transfer(arg,links(arg,false)) }
+        else if op=="bench" { benchmark(arg) }
+        else if op=="loss" { loss(arg) }
+        else if op=="encrypted" { encrypted(arg) }
+        else if op=="server-first" { quic_first(false) }
+        else if op=="wrong-pin" { quic_first(true) }
+        else if op=="signed-time" { signed_time() }
+        else if op=="rist" { interop();pacing() }
+        else if op=="rist-limit" { rist_limit(arg) }
+        else if op=="quic" { quic_case(arg) }
+        else { return 2 }
+        0u8
+    }
+}

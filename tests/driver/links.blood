@@ -1,0 +1,121 @@
+namespace driver
+
+fn network_order(port:u16)->u16 { ((port&255)<<8)|(port>>8) }
+fn endpoint(fd:i32)->Address needs { OS,std.mem.Arena } {
+    let addr=Address {}
+    let n=Size {}
+    assert OS.local(fd,mut addr,mut n)==0 && n.value==16
+    addr
+}
+fn loopback(kind:i32,proto:i32,port:u16)->i32 needs { OS,std.mem.Arena } {
+    let fd=OS.socket(2,kind,proto)
+    assert fd>=0
+    if OS.bind(fd,Address { port:network_order(port) },16)!=0 {
+        close(fd)
+        return -1
+    }
+    fd
+}
+fn tcp()->Pair needs { OS,std.mem.Arena } {
+    let listener=loopback(1,0,0)
+    assert listener>=0 && OS.listen(listener,1)==0
+    let client=OS.socket(2,1,0)
+    assert client>=0 && OS.ctl(client,4,2048)==0
+    let target=endpoint(listener)
+    let rc=OS.connect(client,target,16)
+    if rc<0 { ready(client,true,deadline(4000)) }
+    ready(listener,false,deadline(4000))
+    let peer=Address {}
+    let n=Size {}
+    let server=OS.accept(listener,mut peer,mut n)
+    assert server>=0
+    close(listener)
+    Pair { a:client,b:server }
+}
+fn connect_pair(a:i32,b:i32) needs { OS,std.mem.Arena } {
+    assert OS.connect(a,endpoint(b),16)==0
+    assert OS.connect(b,endpoint(a),16)==0
+}
+fn udp()->Pair needs { OS,std.mem.Arena } {
+    let left=loopback(2,0,0)
+    let right=loopback(2,0,0)
+    assert left>=0 && right>=0
+    connect_pair(left,right)
+    Pair { a:left,b:right }
+}
+fn bind_port(first:u16)->i32 needs { OS,std.mem.Arena } {
+    for j:u16 in 0..64 {
+        let fd=loopback(2,0,first+j)
+        if fd>=0 { return fd }
+    }
+    assert false
+    -1
+}
+fn homa_peer(port:u16)->i32 needs { OS,std.mem.Arena } {
+    let msg=std.bytes.Bytes.zeroed(16)
+    msg.put_u16_le(0,2)
+    msg.put_u16_be(2,port)
+    msg.set(4,127)
+    msg.set(7,1)
+    config(msg.view_of())
+}
+fn key_config(path:str,suffix:[u8])->i32 needs { OS,std.mem.Arena } {
+    let bytes=file(path)
+    bytes.push_bytes(suffix)
+    config(bytes.view_of())
+}
+fn pins(wrong:bool)->Pair needs { OS,std.mem.Arena } {
+    let remote=file(if wrong { "other.pub" } else { "server.pub" })
+    let client=file("client.pub")
+    Pair { a:key_config("client.seed",remote.view_of()),b:key_config("server.seed",client.view_of()) }
+}
+@derive(Copy)
+struct Link { data:Pair,aux:Pair=Pair {} }
+fn links(name:str,wrong:bool)->Link needs { OS,std.mem.Arena } {
+    if name=="iwarp" { return Link { data:tcp() } }
+    if name=="rist" { return Link { data:udp(),aux:udp() } }
+    if name=="quic" { return Link { data:udp(),aux:pins(wrong) } }
+    assert name=="homa"
+    let data=Pair { a:loopback(2,146,25172),b:loopback(2,146,25173) }
+    assert data.a>=0 && data.b>=0
+    Link { data,aux:Pair { a:homa_peer(25173),b:homa_peer(25172) } }
+}
+@derive(Copy)
+struct Session { a:i32,b:i32,client:Child,server:Child }
+fn endpoint_process(name:str,role:str,fixture:str,local:i32,data:i32,aux:i32)->Child needs { OS,std.mem.Arena } {
+    let fds=[local,data,aux]
+    let count=if aux<0 { 2u64 } else { 3u64 }
+    if fixture=="" { start(name,role,fds[..count]) }
+    else { worker(name,role,fixture,fds[..count]) }
+}
+fn launch_pair(name:str,link:Link,x:Pair,y:Pair,client_mode:str,server_mode:str)->Session needs { OS,std.mem.Arena } {
+    let client=endpoint_process(name,"client",client_mode,x.b,link.data.a,link.aux.a)
+    let server=endpoint_process(name,"server",server_mode,y.b,link.data.b,link.aux.b)
+    Session { a:x.a,b:y.a,client,server }
+}
+fn session(name:str,link:Link)->Session needs { OS,std.mem.Arena } {
+    launch_pair(name,link,pair(1),pair(1),"","")
+}
+fn disconnect(s:Session) needs { OS,std.mem.Arena } { close(s.a);close(s.b) }
+fn stop_both(s:Session) needs { OS,std.mem.Arena } {
+    disconnect(s)
+    stop(s.client,5000)
+    stop(s.server,5000)
+}
+fn success(s:Session) needs { OS,std.mem.Arena } {
+    exited(s.client,0,5000)
+    exited(s.server,0,5000)
+    disconnect(s)
+}
+fn mpa(request:bool)->std.bytes.Bytes {
+    let b=std.bytes.Bytes.new()
+    b.push_str(if request { "MPA ID Req Frame" } else { "MPA ID Rep Frame" })
+    b.push_bytes([64u8,1u8,0u8,0u8])
+    b
+}
+fn handshake(fd:i32,ms:u64) needs { OS,std.mem.Arena } {
+    let req=mpa(true)
+    expect(fd,req.view_of(),ms)
+    let reply=mpa(false)
+    send(fd,reply.view_of(),ms)
+}

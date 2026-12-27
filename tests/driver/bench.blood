@@ -1,0 +1,62 @@
+namespace driver
+
+fn insert_time(mut samples:[u64],at:u64,value:u64) {
+    let i=at
+    while i>0 && samples[i-1]>value { samples[i]=samples[i-1];i-=1 }
+    samples[i]=value
+}
+// Round a nonnegative ratio to the nearest integer, breaking ties to even.
+fn rounded(value:u64,divisor:u64)->u64 {
+    let n=value/divisor
+    let r=2*(value%divisor)
+    if r>divisor || (r==divisor && n%2==1) { n+1 } else { n }
+}
+fn decimal(value:u64,scale:u64)->str {
+    let whole=value/scale
+    let part=value%scale
+    if scale==100 && part<10 { "$whole.0$part" } else { "$whole.$part" }
+}
+fn benchmark(name:str) needs { OS,std.mem.Arena } {
+    let s=session(name,links(name,false))
+    let rtt=[0u64;50]
+    for i:u64 in 0..51 {
+        let data=repeat_byte(i.to_u8(),128)
+        let begin=now()
+        send(s.a,data.view_of(),8000)
+        let request=exact(s.b,128,8000)
+        send(s.b,request.view_of(),8000)
+        expect(s.a,data.view_of(),8000)
+        let elapsed=now()-begin
+        if i!=0 { insert_time(mut rtt,i-1,elapsed) }
+    }
+    let payload=sequence(262144)
+    let trigger=pair(1)
+    let sender=fork_child()
+    if sender==0 {
+        close(trigger.a)
+        for i:u64 in 0..6 {
+            expect(trigger.b,b"s",8000)
+            send(s.a,payload.view_of(),8000)
+            send(trigger.b,b"d",8000)
+        }
+        OS.quit(0)
+    }
+    close(trigger.b)
+    let bulk=[0u64;5]
+    for i:u64 in 0..6 {
+        let begin=now()
+        send(trigger.a,b"s",8000)
+        let data=exact(s.b,payload.len(),8000)
+        expect(trigger.a,b"d",8000)
+        let elapsed=now()-begin
+        assert std.bytes.eq(data.view_of(),payload.view_of())
+        if i!=0 { insert_time(mut bulk,i-1,elapsed) }
+    }
+    close(trigger.a)
+    exited(Child { pid:sender },0,8000)
+    stop_both(s)
+    let median=decimal(rounded(rtt[24]+rtt[25],200),10)
+    let p95=decimal(rounded(rtt[47],100),10)
+    let speed=decimal(rounded(25000000000,bulk[2]),100)
+    say("{\"transport\":\"$name\",\"rtt_128B_median_us\":$median,\"rtt_128B_p95_us\":$p95,\"bulk_256KiB_MiB_s\":$speed}")
+}

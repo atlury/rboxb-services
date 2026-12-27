@@ -1,0 +1,95 @@
+#!/bin/bash
+# Prove each refusal comes from the intended counterexample.
+set -euo pipefail
+umask 077
+source "$(dirname "$0")/../build.sh"
+select_compiler
+check_guard() (
+    local name=$1 old=$2 new=$3 witness=$4 module=${1%%-*} worker src model pkg
+    pkg=$(mktemp -d "${TMPDIR:-/tmp}/rbd-guard.XXXXXXXX")
+    trap 'rm -rf -- "$pkg"' EXIT
+    case $module in
+        actions) worker=services ;;
+        ipc) worker=seat ;;
+        wire) worker=iwarp ;;
+        varint|types) worker=quic ;;
+        *) worker=$module ;;
+    esac
+    prepare_service "$pkg" "rbd-$worker" x86_64 "${RBOXB_ROOT:-$service_root/../rboxb}"
+    cd "$pkg"
+    case $module in
+        actions|seat|audio) src=main.blood ;;
+        *) src=$module.blood ;;
+    esac
+    replace_once "$src" "$old" "$new"
+    refuse() {
+        local status=0
+        RBOX_APP="rbd-$worker" bounded 120 "$compiler" "$@" >log 2>&1 || status=$?
+        if (( status == 0 || status >= 124 )) || [[ -e bad || -L bad ]] ||
+            ! grep -Fq invalid_const_expression log || ! grep -Fq VERIFIED log; then
+            cat log >&2
+            fail_build "Unexpected $name result at $1"
+        fi
+    }
+    refuse check
+    refuse build --target x86_64-unknown-linux-gnu --release --opt z -o bad
+    case $module in
+        actions) model=action ;;
+        ipc) model=packet ;;
+        seat|audio) model=$module ;;
+        *) model=transport; src=wire.blood ;;
+    esac
+    model+=_counterexample'()'
+    replace_once "$src" "Verified($model)" "Verified(if $model==$witness { 0 } else { 1 })"
+    bounded 120 "$compiler" check
+    echo "$name refused at check and build, counterexample $witness"
+)
+
+# Name, original source, replacement and expected witness.
+check_guard actions-uuid 'i==18 || i==23' 'i==19 || i==23' 6008
+check_guard actions-printer 'name.len>63' 'name.len>64' 6007
+check_guard ipc-mode 'mode&3090' 'mode&18' 7225
+check_guard actions-prefix 'decimal(a[end+1..],32)' 'decimal(a[end+1..],31)' 6006
+check_guard quic-progress 'send_deadline(renewed,outbound)' 'send_deadline(renewed,0)' 5717
+check_guard quic-delivery 'earlier(accepted+TIMEOUT,active)' 'earlier(accepted+TIMEOUT,0)' 5718
+check_guard quic-limit 'if outbound==0 { idle } else { outbound }' 'if outbound==0 { idle } else { idle }' 5716
+check_guard quic-span 'span<=hi && span<8' 'span<=hi && span<=8' 5713
+check_guard quic-short 'if value<64 { 1u64 }' 'if value<=64 { 1u64 }' 5715
+check_guard iwarp-prefix $'get(rx,begin,2)\n    check(len' $'get(rx,0,2)\n    check(len' 8301
+check_guard iwarp-buffered 'rd==0 && got-begin>=need' 'rd==0 && got>=need' 8302
+check_guard quic-ranges 'replies[j]==replies[j-1]+1' 'replies[j]==replies[j-1]+2' 5710
+check_guard quic-credit '!done && credit<cost' 'credit<cost' 5703
+check_guard quic-window 'if age>=64' 'if age>=63' 5701
+check_guard actions-id 's.len>10' 's.len>9' 6001
+check_guard ipc-readonly 'flags&(2097152|3)' 'flags&3' 6002
+check_guard actions-image 'n<=67108864' 'n<67108864' 6003
+check_guard quic-falling 'else { t.smooth-x }' 'else { 0u64 }' 2261
+check_guard quic-backoff 'delay<TIMEOUT/2' 'delay<10000' 2262
+check_guard seat 'slot<=CARD+16' 'slot<CARD+16' 7101
+check_guard audio 'n>=960' 'n>960' 7960
+check_guard audio-arch 0x05000015u64 0x04000015u64 6992
+check_guard audio-range 0x030035u64 0x020035u64 6991
+check_guard audio-exec 0x020015u64 0x010015u64 6991
+check_guard audio-exec-at 0x010015u64 0x000015u64 6991
+check_guard iwarp-crc 2197175160u32 2197175161u32 8300
+check_guard ipc-clamp 'ms>2147483647' 'ms>2147483648' 6110
+check_guard ipc '(end-t-1)/1000000' '(end-t)/1000000' 6103
+check_guard varint 'n<=available-offset' 'n<available-offset' 4600
+check_guard types 'n<=MAX_CID_LEN' 'n<MAX_CID_LEN' 4020
+check_guard wire 'active!=0 && active<end' 'active<end' 30001
+check_guard iwarp '((n+3)/4)*4' '((n+2)/4)*4' 2
+check_guard homa 'n<=PAGE-off%PAGE' 'n<PAGE-off%PAGE' 18
+check_guard time 'if a>0 && b>0 && c>0' 'if a>0 && b>0' 2012
+check_guard quic 'if f.sent[i]==pn' 'if i+1==f.count && f.sent[i]==pn' 2044
+check_guard wire-watch 'fd:if events==0 { -1 }' 'fd:if events==0 { fd }' 30004
+check_guard rist-repeat 't+2*NACK' 't+NACK' 5307
+check_guard rist-wakeup 'std.num.max(t,nack_at)' t 5308
+check_guard wire-clamp 'return 2147483647 }' 'return 2147483646 }' 30002
+check_guard iwarp-padding 'if b[i]!=0 { return false }' 'if b[i]>1 { return false }' 8210
+check_guard homa-boundary 'n>=8 && n<=MAX_RPC' 'n>=8 && n<MAX_RPC' 1100
+check_guard homa-port 'port<32768' 'port<=32768' 1400
+check_guard time-sample 'prior<=current' 'prior<current' 2500
+check_guard time-deadband 'if low>1000000' 'if low>=1000000' 2320
+check_guard quic-clamp 'if ms>TIMEOUT { TIMEOUT }' 'if ms>TIMEOUT { TIMEOUT-20 }' 1401
+check_guard rist-setup 'target==0 && rx==0 && ack==0' 'target==0 && ack==0' 5303
+check_guard rist 'n-first>=WINDOW' 'n-first>WINDOW' 4033

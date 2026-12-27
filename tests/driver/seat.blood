@@ -1,0 +1,136 @@
+namespace driver
+
+fn seat_command(fd:i32,mode:str)->Child needs { OS,std.mem.Arena } {
+    launch("seat",mode,"",[fd],-1,-1,-1)
+}
+fn seat_refusals() needs { OS,std.mem.Arena } {
+    for mode in ["physical","managed","activate","suspend","release"] {
+        exited(start("seat",mode,[]),1,5000)
+    }
+    for kind in [1i32,2i32] {
+        let ends=pair(kind)
+        exited(seat_command(ends.a,"activate"),1,5000)
+        close(ends.a)
+        close(ends.b)
+    }
+    for extra in [false,true] {
+        let ends=pair(5)
+        let child=seat_command(ends.a,"activate")
+        let data=receive(ends.b,20,4000)
+        assert data.len()==9 && data.byte(0)==65
+        if extra { data.push_byte(120) }
+        else { for i:u64 in 1..9 { data.set(i,data.byte(i)^255) } }
+        send(ends.b,data.view_of(),4000)
+        exited(child,1,6000)
+        close(ends.a)
+        close(ends.b)
+    }
+}
+fn marker(fd:i32,expected:u8,ms:i32) needs { OS,std.mem.Arena } {
+    let b=[0u8;1]
+    assert available(fd,ms) && OS.read(fd,mut b)==1 && b[0]==expected
+}
+fn cancelled(fd:i32,output:i32) needs { OS,std.mem.Arena } {
+    marker(fd,114,4000)
+    packet(output,b"cancel",96,4000)
+}
+fn managed(failure:str) needs { OS,std.mem.Arena } {
+    let output=pair(5)
+    let ctl=pair(5)
+    for fd in [output.a,output.b,ctl.a,ctl.b] { assert OS.ctl(fd,4,2048)==0 }
+    let input=pipe_pair()
+    let marks=pipe_pair()
+    let child=launch("managed",failure,"",[output.b,ctl.b],input.a,marks.b,-1)
+    for fd in [output.b,ctl.b,input.a,marks.b] { close(fd) }
+    exited(seat_command(ctl.a,"activate"),0,6000)
+    assert OS.fifo(c"event0",384)==0
+    let keys=open("event0",2)
+    marker(marks.a,97,4000)
+    // Two little-endian LP64 input_event records. Shift down, A down.
+    let events=std.bytes.Bytes.zeroed(48)
+    for i in [0u64,24u64] {
+        events.put_u16_le(i+16,1)
+        events.put_u16_le(i+18,if i==0 { 42u16 } else { 30u16 })
+        events.put_u32_le(i+20,1)
+    }
+    write_all(keys,events.view_of())
+    packet(output.a,b"key A",96,4000)
+    if failure!="normal" {
+        if failure=="lost" { close(ctl.a) }
+        else if failure=="watch" { assert OS.rename(c"../input",c"../input-moved")==0 }
+        else if failure=="revoke" { exited(seat_command(ctl.a,"suspend"),1,6000) }
+        else { send(ctl.a,failure,4000) }
+        cancelled(marks.a,output.a)
+        exited(child,0,5000)
+        close(input.b)
+    } else {
+        exited(seat_command(ctl.a,"suspend"),0,6000)
+        cancelled(marks.a,output.a)
+        exited(seat_command(ctl.a,"activate"),0,6000)
+        marker(marks.a,97,4000)
+        write_all(keys,events.view_of()[24..])
+        packet(output.a,b"key a",96,4000)
+        assert OS.chmod(c"event0",0)==0
+        cancelled(marks.a,output.a)
+        assert OS.chmod(c"event0",384)==0
+        marker(marks.a,97,4000)
+        assert OS.unlink(c"event0")==0
+        cancelled(marks.a,output.a)
+        assert OS.fifo(c"event1",384)==0 && OS.symlink(c"event1",c"event0")==0
+        exited(seat_command(ctl.a,"activate"),0,6000)
+        exited(seat_command(ctl.a,"release"),0,6000)
+        packet(output.a,b"cancel",96,4000)
+        packet(ctl.a,b"",32,4000)
+        write_all(input.b,b"tree\n")
+        packet(output.a,b"tree",96,4000)
+        close(input.b)
+        exited(child,0,5000)
+        let rest=read_all(marks.a)
+        assert rest.is_empty()
+    }
+    if failure!="lost" { close(ctl.a) }
+    close(output.a)
+    close(keys)
+    close(marks.a)
+}
+fn pcm(fd:i32,record:u64,heard:u32,ms:u64) needs { OS,std.mem.Arena } {
+    if record<256 { send(fd,[record.to_u8()],ms) }
+    else {
+        let data=std.bytes.Bytes.zeroed(record)
+        send(fd,data.view_of(),ms)
+    }
+    let ack=std.bytes.Bytes.new()
+    ack.push_u32_le(heard)
+    packet(fd,ack.view_of(),8,ms)
+}
+fn null_audio(kind:i32,bad:i32) needs { OS,std.mem.Arena } {
+    let ends=pair(kind)
+    let null=open("/dev/null",0)
+    let child=launch("audio","null","",[ends.b],null,-1,-1)
+    close(null)
+    close(ends.b)
+    if bad<0 {
+        for i:u64 in 0..2 {
+            pcm(ends.a,19200,0,12000)
+            pcm(ends.a,1,0,12000)
+            pcm(ends.a,2,4800,12000)
+            pcm(ends.a,3,0,12000)
+        }
+    } else if kind==5 {
+        if bad<256 { send(ends.a,[bad.to_u8()],12000) }
+        else {
+            let data=std.bytes.Bytes.zeroed(bad.to_u64())
+            send(ends.a,data.view_of(),12000)
+        }
+        packet(ends.a,b"",8,12000)
+    }
+    close(ends.a)
+    exited(child,if bad<0 { 0i32 } else { 1i32 },12000)
+}
+fn seat_audio() needs { OS,std.mem.Arena } {
+    null_audio(5,-1)
+    for bad in [1i32,2i32,3i32,0i32,956i32,961i32,19204i32] { null_audio(5,bad) }
+    null_audio(1,0)
+    exited(start("seat","physical",[]),1,12000)
+    say("Two ALSA null cycles, invalid sequencing and sizes, stream refusal and missing seat grant passed")
+}

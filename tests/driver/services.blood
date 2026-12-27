@@ -1,0 +1,203 @@
+namespace driver
+
+fn service_case(role:str) needs { OS,std.mem.Arena } {
+    let ends=pair(5)
+    let service=start("service",role,[ends.b])
+    let controller=start("controller",role,[ends.a])
+    let result=status_of(controller,150000)
+    exited(service,0,150000)
+    assert result==0
+}
+// The request runs in the inherited controller. Answer the loopback NTP
+// request before reading the peer response so there is no listener race.
+fn service_request(q:str,ntp:bool) needs { OS,std.mem.Arena } {
+    let local=if ntp { loopback(2,0,123) } else { -1i32 }
+    if ntp { assert local>=0 }
+    send(3,q,100000)
+    if ntp {
+        let addr=Address {}
+        let len=Size {}
+        let data=[0u8;100]
+        ready(local,false,deadline(5000))
+        assert OS.recvfrom(local,mut data,64,mut addr,mut len)==48 && data[0]==35
+        let answer=std.bytes.Bytes.zeroed(48)
+        answer.set(0,36)
+        answer.set(1,2)
+        answer.copy_from_slice(24,data,40,8)
+        let seconds=((stamp(0)/SECOND+2208988800)&4294967295).to_u32()
+        answer.put_u32_be(32,seconds)
+        answer.put_u32_be(40,seconds)
+        assert OS.sendto(local,answer.view_of(),0,addr,len.value)==48
+        close(local)
+    }
+    let data=receive(3,4097,100000)
+    assert data.len()>0 && data.len()<=4096
+    let text=try { data.to_str()? } catch { _=>{ assert false;return } }
+    write_all(1,text)
+}
+// One zero-length ustar entry, two zero terminators and record padding.
+// Construct the hostile name literally, without tar's path normalization.
+fn ustar(link:bool) needs { OS,std.mem.Arena } {
+    let header=std.bytes.Bytes.zeroed(10240)
+    if link {
+        header.copy_from_slice(0,b"link",0,4)
+        header.set(156,50)
+        header.copy_from_slice(157,b"../outside",0,10)
+    } else {
+        header.copy_from_slice(0,b"../outside",0,10)
+        header.set(156,48)
+    }
+    header.copy_from_slice(100,b"0000644",0,7)
+    for i:u64 in 108..115 { header.set(i,48);header.set(i+8,48) }
+    for i:u64 in 124..135 { header.set(i,48);header.set(i+12,48) }
+    for i:u64 in 148..156 { header.set(i,32) }
+    header.copy_from_slice(257,b"ustar",0,5)
+    header.set(263,48)
+    header.set(264,48)
+    let sum=0u64
+    for i:u64 in 0..512 { sum+=header.byte(i).to_u64() }
+    for i:u64 in 0..6 { header.set(153-i,(48+sum%8).to_u8());sum=sum/8 }
+    header.set(154,0)
+    save("Inbox.tar",header.view_of())
+}
+@derive(Copy)
+struct Console { input:i32,output:i32 }
+fn line(ui:Console,command:str) needs { OS,std.mem.Arena } { write_all(ui.input,"$command\n") }
+fn await_line(ui:Console,prefix:str)->str needs { OS,std.mem.Arena } {
+    for attempt:u64 in 0..100 {
+        let text=std.bytes.Bytes.new()
+        let c=[0u8;1]
+        loop {
+            assert OS.read(ui.output,mut c)==1
+            if c[0]==10 { break }
+            text.push_byte(c[0])
+        }
+        let decoded=try { text.to_str()? } catch { _=>{ assert false;return "" } }
+        let result=std.text.trim(decoded)
+        assert result!="" && result!="refused"
+        if result.starts_with(prefix) { return result }
+    }
+    assert false
+    ""
+}
+fn controls(ui:Console)->std.json.Value needs { OS,std.mem.Arena } {
+    line(ui,"ui tree")
+    let s=await_line(ui,"{")
+    try { std.json.Value.parse(s)? } catch { _=>{ assert false;std.json.Value.Null } }
+}
+fn field(v:std.json.Value,name:str)->std.json.Value {
+    try { v.get(name)? } catch { _=>{ assert false;std.json.Value.Null } }
+}
+fn node(tree:std.json.Value,name:str)->std.json.Value {
+    let items=field(tree,"controls")
+    assert items.is_array()
+    let found=std.json.Value.Null
+    for i:u64 in 0..items.len() {
+        let entry=try { items.at(i)? } catch { _=>{ assert false;return found } }
+        let key=match field(entry,"name").as_str() { .Some(v)=>v,.None=>{ assert false;return found }, }
+        if key==name { found=entry }
+    }
+    found
+}
+fn flag(tree:std.json.Value,name:str,key:str)->bool {
+    match field(node(tree,name),key).as_bool() { .Some(b)=>b,.None=>{ assert false;false }, }
+}
+fn click(ui:Console,name:str,reply:bool) needs { OS,std.mem.Arena } {
+    let tree=controls(ui)
+    assert flag(tree,name,"click")
+    let frame=match field(tree,"frame").as_str() { .Some(v)=>v,.None=>{ assert false;return }, }
+    line(ui,"click $frame $name")
+    let _=await_line(ui,"frame ")
+    if reply { let _=await_line(ui,"frame ") }
+}
+fn open_app(ui:Console,name:str,id:u64) needs { OS,std.mem.Arena } {
+    line(ui,"open $name")
+    let _=await_line(ui,"frame $id ")
+}
+fn check_file(path:str,want:[u8]) needs { OS,std.mem.Arena } {
+    let input=file(path)
+    assert std.bytes.eq(input.view_of(),want)
+}
+fn update_controls(ui:Console,local:bool) needs { OS,std.mem.Arena } {
+    open_app(ui,"Updates",24)
+    if !local { assert !flag(controls(ui),"Check","enabled");return }
+    let value="updates/tree/value"
+    click(ui,"Check",true)
+    click(ui,"Update",false)
+    click(ui,"Cancel",false)
+    check_file(value,b"1")
+    click(ui,"Update",false)
+    let extra="updates/tree/extra"
+    save(extra,b"local")
+    click(ui,"Confirm",true)
+    check_file(extra,b"local")
+    check_file(value,b"1")
+    assert !flag(controls(ui),"Update","enabled")
+    assert OS.unlink(cs(extra))==0
+    click(ui,"Check",true)
+    click(ui,"Update",false)
+    click(ui,"Confirm",true)
+    check_file(value,b"2")
+    click(ui,"Audit",true)
+    click(ui,"Review rollback",true)
+    click(ui,"Rollback",false)
+    click(ui,"Confirm",true)
+    check_file(value,b"1")
+}
+fn archive_controls(ui:Console,pack:str,unpack:str,ext:str,result:str,want:[u8]) needs { OS,std.mem.Arena } {
+    click(ui,pack,false)
+    click(ui,"Confirm",true)
+    assert OS.rename(cs("archives/Outbox.$ext"),cs("archives/Inbox.$ext"))==0
+    click(ui,unpack,false)
+    click(ui,"Confirm",true)
+    check_file("archives/$result",want)
+}
+fn preference(ui:Console,name:str,query:str,local:bool) needs { OS,std.mem.Arena } {
+    click(ui,name,false)
+    assert flag(controls(ui),query,"enabled")==local
+}
+fn desktop(mode:str) needs { OS,std.mem.Arena } {
+    let input=pipe_pair()
+    let output=pipe_pair()
+    let p=launch("session",mode,"",[],input.a,output.b,-1)
+    close(input.a)
+    close(output.b)
+    let ui=Console { input:input.b,output:output.a }
+    let local=mode=="--headless"
+    let seen=0u64
+    for i:u64 in 0..4 {
+        let frame=await_line(ui,"frame ")
+        let fields=std.text.split(frame," ")
+        assert fields.len()>=2
+        for j:u64 in 1..5 { if fields[1]=="$j" { seen=seen|(1u64<<j) } }
+    }
+    assert seen==30
+    update_controls(ui,local)
+    open_app(ui,"Expander",18)
+    if local {
+        archive_controls(ui,"Pack tar","Open tar","tar","FromTar/Source/data",b"archive")
+        archive_controls(ui,"Pack ZIP","Open ZIP","zip","FromZip/Source/data",b"archive")
+        archive_controls(ui,"Seal file","Open file","rbs","Received",b"private")
+    } else {
+        let tree=controls(ui)
+        assert !flag(tree,"Pack ZIP","enabled") && node(tree,"Seal file").is_null()
+    }
+    open_app(ui,"Preferences",11)
+    preference(ui,"Devices","Local time",local)
+    preference(ui,"Network","Profiles",local)
+    preference(ui,"Bluetooth","Discover",local)
+    preference(ui,"USB","List",local)
+    preference(ui,"Print and scan","Printers",local)
+    click(ui,"Appearance",false)
+    open_app(ui,"Drive Setup",26)
+    preference(ui,"Manage","New ext4",local)
+    click(ui,"Volumes",false)
+    open_app(ui,"Keymap",12)
+    click(ui,"Disable repeat",false)
+    assert flag(controls(ui),"Disable repeat","checked")
+    line(ui,"return")
+    exited(p,0,5000)
+    close(ui.input)
+    close(ui.output)
+    say("$mode controls passed")
+}

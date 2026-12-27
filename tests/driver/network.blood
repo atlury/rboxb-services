@@ -1,0 +1,205 @@
+namespace driver
+
+fn random_bytes(n:u64)->std.bytes.Bytes needs { OS,std.mem.Arena } {
+    let data=std.bytes.Bytes.zeroed(n)
+    let source=open("/dev/urandom",0)
+    let at=0u64
+    while at<n {
+        let got=OS.read(source,mut data.slice_mut(at,n))
+        assert got>0
+        at+=got.to_u64()
+    }
+    close(source)
+    data
+}
+fn duplex_job(fd:i32,data:[u8],push:bool)->Child needs { OS,std.mem.Arena } {
+    let pid=fork_child()
+    if pid==0 {
+        if push { send(fd,data,8000);finish_write(fd) }
+        else {
+            let result=drain(fd,16384,8000)
+            assert std.bytes.eq(result.view_of(),data)
+        }
+        OS.quit(0)
+    }
+    Child { pid }
+}
+fn transfer(name:str,link:Link) needs { OS,std.mem.Arena } {
+    let s=session(name,link)
+    let x=random_bytes(360829)
+    let y=random_bytes(202003)
+    let jobs=[duplex_job(s.a,x.view_of(),true),duplex_job(s.b,y.view_of(),true),
+        duplex_job(s.a,y.view_of(),false),duplex_job(s.b,x.view_of(),false)]
+    for job in jobs { exited(job,0,12000) }
+    success(s)
+    say("$name duplex, byte equality and half-close OK")
+}
+fn wrong_links() needs { OS,std.mem.Arena } {
+    for name in ["homa","quic","rist","iwarp"] {
+        let local=pair(1)
+        let net=if name=="homa" || name=="iwarp" { udp() } else { tcp() }
+        let p=start(name,"client",[local.b,net.a])
+        exited(p,1,3000)
+        eof(local.a,3000)
+        close(local.a)
+        close(net.b)
+    }
+    say("four wrong transport descriptors refused")
+}
+fn iwarp_invalid(length:u16) needs { OS,std.mem.Arena } {
+    let local=pair(1)
+    let net=tcp()
+    let p=start("iwarp","client",[local.b,net.a])
+    let request=mpa(true)
+    expect(net.b,request.view_of(),3000)
+    let reply=mpa(false)
+    if length==0 { reply.clear();reply.push_bytes(b"bad") }
+    else if length==1 {
+        reply.push_u32_be(0x00124143)
+        reply.push_bytes([0u8;20])
+    } else { reply.push_u16_be(length) }
+    send(net.b,reply.view_of(),3000)
+    if length<2 {
+        finish_write(net.b)
+        exited(p,1,4000)
+        eof(local.a,4000)
+    } else {
+        // Leave the stream open without sending a payload.
+        exited(p,1,3000)
+    }
+    close(local.a)
+    close(net.b)
+}
+fn iwarp() needs { OS,std.mem.Arena } {
+    transfer("iwarp",links("iwarp",false))
+    for length in [0u16,1u16,17u16,8211u16] { iwarp_invalid(length) }
+    say("iwarp invalid lengths, incomplete reply and CRC failure refused")
+}
+fn partial_record(coalesced:bool) needs { OS,std.mem.Arena } {
+    let local=pair(1)
+    let net=tcp()
+    let p=start("iwarp","client",[local.b,net.a])
+    handshake(net.b,3000)
+    let prefix=std.bytes.Bytes.new()
+    if coalesced {
+        for word in ["aa","bb","cc"] {
+            send(local.a,word,3000)
+            let frame=exact(net.b,28,3000)
+            prefix.push_bytes(frame.view_of())
+        }
+        assert prefix.len()==84
+        prefix.truncate(83)
+    } else { prefix.push_byte(0) }
+    let begin=now()
+    send(net.b,prefix.view_of(),3000)
+    if coalesced { expect(local.a,b"aabb",3000) }
+    for i:u64 in 0..4 {
+        send(local.a,b"ok",3000)
+        let frame=exact(net.b,28,3000)
+        assert frame.len()==28
+        delay(3000)
+    }
+    exited(p,1,6000)
+    let elapsed=now()-begin
+    assert elapsed>=14*SECOND && elapsed<=18*SECOND
+    eof(local.a,3000)
+    close(local.a)
+    close(net.b)
+    say("iwarp partial record timed out during opposite-direction progress")
+}
+fn quic_first(wrong:bool) needs { OS,std.mem.Arena } {
+    let s=session("quic",links("quic",wrong))
+    if wrong {
+        exited(s.client,1,4000)
+        eof(s.a,8000)
+        disconnect(s)
+        stop(s.server,5000)
+        say("quic wrong TLS pin refused")
+    } else {
+        send(s.b,b"first",8000)
+        expect(s.a,b"first",8000)
+        stop_both(s)
+        say("quic server-first application OK")
+    }
+}
+fn loss_relay(r:Relay,signal:i32,quic:bool) needs { OS,std.mem.Arena } {
+    let held=std.bytes.Bytes.new()
+    let count=0u64
+    let retry=false
+    let lost=false
+    let reorder=false
+    let initial=false
+    let handshake_seen=false
+    let application=false
+    let duplicate=false
+    loop {
+        let s=watches(r.x,r.y,signal)
+        let ms=if quic { 40i32 } else { 50i32 }
+        assert OS.poll(mut s,3,ms)>=0
+        if s.c.ready!=0 { break }
+        for watch in [s.a,s.b] {
+            if watch.ready==0 { continue }
+            let src=watch.fd
+            let data=receive_udp(src)
+            if quic {
+                if data.byte(0)&240==192 && !initial {
+                    assert data.len()==1200
+                    initial=true
+                    continue
+                }
+                let handshake=data.byte(0)&240==224
+                let short_header=data.byte(0)&128==0
+                if (handshake && !handshake_seen) || (short_header && !application) {
+                    let last=data.len()-1
+                    data.set(last,data.byte(last)^1)
+                    if handshake { handshake_seen=true } else { application=true }
+                } else if short_header && data.len()>900 && !duplicate {
+                    duplicate=true
+                    forward(r,src,data.view_of())
+                }
+                forward(r,src,data.view_of())
+            } else if src==r.y { send(r.x,data.view_of(),3000) }
+            else {
+                if data.byte(11)&1!=0 { retry=true }
+                else {
+                    count+=1
+                    if count==1 || count==7 || count==8 || count==34 || data.byte(1)&128!=0 {
+                        lost=true
+                        continue
+                    }
+                    if count==3 { held=data;continue }
+                }
+                send(r.y,data.view_of(),3000)
+                if !held.is_empty() {
+                    send(r.y,held.view_of(),3000)
+                    send(r.y,held.view_of(),3000)
+                    held.clear()
+                    reorder=true
+                }
+            }
+        }
+    }
+    if quic { assert initial && handshake_seen && application && duplicate }
+    else { assert retry && lost && reorder }
+}
+fn loss(name:str) needs { OS,std.mem.Arena } {
+    let quic=name=="quic"
+    assert quic || name=="rist"
+    let r=relay_pair()
+    let signal=pipe_pair()
+    let pid=fork_child()
+    if pid==0 {
+        close(signal.b)
+        close(r.ends.a)
+        close(r.ends.b)
+        loss_relay(r,signal.a,quic)
+        OS.quit(0)
+    }
+    close(signal.a)
+    relay_close(r)
+    transfer(name,Link { data:r.ends,aux:if quic { pins(false) } else { udp() } })
+    close(signal.b)
+    exited(Child { pid },0,2000)
+    if quic { say("quic lost Initial, damaged Handshake and application packets, duplicate delivery OK") }
+    else { say("rist lost first, burst, duplicate, reorder and lost FIN recovered") }
+}

@@ -37,7 +37,7 @@ All four transports have 15-second progress limits. When data starts moving each
 | Homa | Request submission through matching reply, and incoming delivery through reply submission |
 | iWARP | Each partial record from the first length byte through local delivery, and each frame awaiting transmission. A clean half-close refreshes only the idle deadline |
 
-Blood checks [the shared deadline selector](src/net/wire.blood) at compile time for every pair of operation deadlines and each idle deadline from 0 through 5, at times 0 through 6. The timeout model also checks zero, signed poll limits and the unsigned maximum. Other models cover all 288 Homa page boundaries, a 19 by 19 clock correction grid, QUIC timing through saturation, iWARP padding even with a matching CRC and RIST report targets. [Guard tests](tests/guards.py) require compiler and release build rejection and the exact failing case for every mutation listed in the worker guard table. These checks cover the declared models only.
+Blood checks [the shared deadline selector](src/net/wire.blood) at compile time for every pair of operation deadlines and each idle deadline from 0 through 5, at times 0 through 6. The timeout model also checks zero, signed poll limits and the unsigned maximum. Other models cover all 288 Homa page boundaries, a 19 by 19 clock correction grid, QUIC timing through saturation, iWARP padding even with a matching CRC and RIST report targets. [Guard tests](tests/guards.sh) require compiler and release build rejection and the exact failing case for every mutation listed in the worker guard table. These checks cover the declared models only.
 
 ## Kernel boundary
 
@@ -49,34 +49,26 @@ Use the development compiler built from Blood commit `11902ea066cac203fd4bf16db1
 
 On Linux x86-64 use the matching linker. Install the [rbd-stream test peer](https://github.com/atlury/rboxb-desktop/blob/main/platform/STREAM.md) in the same output directory. Run the tests in a disposable, isolated network namespace with loopback up. The Homa suite needs the matching kernel provider and dedicated test ports 25172 and 25173.
 
-    python3 -IB build.py bin
-    python3 -IB build.py bin --network
-    python3 -IBu tests/guards.py
-    python3 -IBu tests/net_test.py bin
-    python3 -IBu tests/net_test.py bin --deadline
-    python3 -IBu tests/rist_test.py bin --deadline
-    python3 -IBu tests/quic_test.py bin
-    python3 -IBu tests/time_test.py bin
-    python3 -IBu tests/worker_test.py bin --network
-    python3 -IBu tests/net_test.py bin --homa
+    bash build.sh bin
+    bash build.sh bin --network
+    bash tests/build_driver.sh "$PWD/bin/test-driver"
+    export RBD_TEST_DRIVER="$PWD/bin/test-driver"
+    bash tests/guards.sh
+    bash tests/net_test.sh bin
+    bash tests/net_test.sh bin --deadline
+    bash tests/rist_test.sh bin --deadline
+    bash tests/quic_test.sh bin
+    bash tests/time_test.sh bin
+    bash tests/worker_test.sh bin --network
+    bash tests/net_test.sh bin --homa
 
-For a local benchmark run `python3 -IBu tests/net_test.py bin --bench` as an ordinary user. It checks byte equality over established loopback connections. After one warmup per workload it reports the median and 95th percentile of 50 round trips with 128-byte messages and median throughput for five 256 KiB transfers. These timings include socket and test driver overhead.
+For a local benchmark run `bash tests/net_test.sh bin --bench` as an ordinary user. It checks byte equality over established loopback connections. After one warmup per workload it reports the median and 95th percentile of 50 round trips with 128-byte messages and median throughput for five 256 KiB transfers. These timings include socket and test driver overhead.
 
 The worker fixture uses ordinary Linux sockets and test-only system call doubles. It exercises blocked requests and replies in both directions without a Homa module, checks both port limits and return of unrelated receive pages, simulates a single authorized clock change with a full local socket, checks short writes, and delays RIST and QUIC sends. A simulated monotonic clock starts local work at 14.950 seconds and resumes after backpressure at 15.050 seconds for Homa, iWARP, RIST and QUIC. The separate **--homa** invocation uses the actual module.
 
 For Pi cross-builds use the [desktop Cortex-A53 build environment](https://github.com/atlury/rboxb-desktop/blob/main/platform/PI.md) with its approved image ID. From this repository use the sibling desktop's existing linker.
 
-    python3 -IB - <<'PY'
-    import runpy, sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path('../rboxb-desktop/platform').resolve()))
-    from arm64 import program
-    service=runpy.run_path('build.py')
-    out=Path('bin/arm64').resolve()
-    out.mkdir(parents=True,exist_ok=True)
-    for worker in service['NETWORK']:
-        program(worker,out,lambda p,n:service['package'](p,n,True),help_only=True)
-    PY
+    bash ../rboxb-desktop/platform/services.sh bin/arm64 --network
 
 ## Observed results
 
@@ -108,6 +100,6 @@ For continuous read-only sampling, append **WATCH001** to the private server rec
 
 Only an exclusive, privileged clock supervisor may substitute **SLEW0001** on the client. Use the same authority and capability restrictions as ADVANCE1. The worker rejects offsets outside ±60 seconds. Three consecutive observations must have uncertainty intervals wholly on the same side of a 1 ms dead band. It requests the smallest supported change, capped at ±10 ms, through [adjtime](https://man7.org/linux/man-pages/man3/adjtime.3.html). The kernel applies a gradual correction. A later request can replace a pending adjustment, so run a single clock manager. This is slow tracking for an already close local clock. It offers no frequency calibration, multi-source selection or bound on reference accuracy. See the [NTP deployment guidance](https://www.rfc-editor.org/rfc/rfc8633.html) on independent time sources.
 
-Run **python3 -IBu tests/time_test.py bin** in the isolated transport test environment. This checks signed reports, replay, wrong pins, refusal to step backwards, three samples and controller revocation. The test requires no clock privilege.
+Run **bash tests/time_test.sh bin** in the isolated transport test environment. This checks signed reports, replay, wrong pins, refusal to step backwards, three samples and controller revocation. The test requires no clock privilege.
 
 A separate diskless QEMU test gave only the unprivileged client clock-management capability. The guest advanced or retarded its own reference by two seconds during signing and restored it before each response reached the client. The pending adjustments observed through adjtime were 0, 0, +10,000 microseconds and 0, 0, −10,000 microseconds. This was a manual guest test. No physical clock was adjusted.

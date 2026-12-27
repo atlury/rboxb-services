@@ -1,0 +1,75 @@
+namespace driver
+
+fn reject_blank(grant:str) needs { OS,std.mem.Arena } {
+    let local=pair(1)
+    let net=tcp()
+    let key=std.bytes.Bytes.zeroed(1952)
+    key.push_str(grant)
+    let p=start("time","client",[local.b,net.a,config(key.view_of())])
+    exited(p,1,4000)
+    eof(net.b,4000)
+    eof(local.a,4000)
+    close(net.b)
+    close(local.a)
+}
+fn exchange(wrong:bool,replay:[u8],grant:str)->std.bytes.Bytes needs { OS,std.mem.Arena } {
+    let read=pair(1)
+    let left=tcp()
+    let right=tcp()
+    let ctl=pair(1)
+    let before=stamp(0)
+    let pin=key_config(if wrong { "other.pub" } else { "server.pub" },grant)
+    let c=start("time","client",[read.b,left.a,pin])
+    let h=start("time","server",[ctl.b,right.b,key_config("server.seed",b"")])
+    let nonce=exact(left.b,40,4000)
+    assert std.bytes.starts_with(nonce.view_of(),b"RBTIME01")
+    send(right.a,nonce.view_of(),4000)
+    let raw=exact(right.a,3357,4000)
+    assert std.bytes.eq(raw.view_of()[..40],nonce.view_of())
+    exited(h,0,4000)
+    if replay.len==0 { send(left.b,raw.view_of(),4000) }
+    else { send(left.b,replay,4000) }
+    if wrong || replay.len!=0 || grant!="" {
+        packet(read.a,b"",24,4000)
+        exited(c,1,4000)
+    } else {
+        let data=exact(read.a,24,4000)
+        let utc=std.bytes.load_u64_be(data.view_of(),0)
+        let start=std.bytes.load_u64_be(data.view_of(),8)
+        let end=std.bytes.load_u64_be(data.view_of(),16)
+        exited(c,0,4000)
+        assert before<=utc && utc<=stamp(0)
+        assert end>=start && end-start<=2*SECOND
+    }
+    for fd in [read.a,left.b,right.a,ctl.a] { close(fd) }
+    raw
+}
+fn signed_time() needs { OS,std.mem.Arena } {
+    for token in ["","ADVANCE1","SLEW0001","WATCH001"] { reject_blank(token) }
+    let old=exchange(false,b"","")
+    let _=exchange(true,b"","")
+    let _=exchange(false,old.view_of(),"")
+    let _=exchange(false,b"","ADVANCE1")
+    say("Signed time, private supervisor report, wrong pin and replay refusal passed")
+    let aux=Pair { a:key_config("server.pub",b"WATCH001"),b:key_config("server.seed",b"WATCH001") }
+    let s=session("time",Link { data:tcp(),aux })
+    let previous=0u64
+    let last=0u64
+    for i:u64 in 0..3 {
+        let data=exact(s.a,24,8000)
+        let utc=std.bytes.load_u64_be(data.view_of(),0)
+        let start=std.bytes.load_u64_be(data.view_of(),8)
+        let end=std.bytes.load_u64_be(data.view_of(),16)
+        assert previous<utc && utc<=stamp(0)
+        assert end>=start && end-start<=2*SECOND
+        assert i==0 || (start>=last && start-last>=1990000000)
+        previous=utc
+        last=end
+    }
+    assert running(s.client) && running(s.server)
+    close(s.a)
+    exited(s.client,1,3000)
+    exited(s.server,1,3000)
+    close(s.b)
+    say("Three signed time samples, cadence and controller revocation passed")
+}
