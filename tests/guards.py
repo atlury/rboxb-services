@@ -5,6 +5,7 @@ from pathlib import Path
 builder=runpy.run_path(str(Path(__file__).resolve().parents[1]/'build.py'))
 CASES={
     'actions-prefix':('decimal(a[end+1..],32)','decimal(a[end+1..],31)',6006),
+    'quic-credit':('!done && credit<cost','credit<cost',5702),
     'quic-window':('if age>=64','if age>=63',5701),
     'actions-id':('s.len>10','s.len>9',6001),
     'actions-mode':('flags&(2097152|3)','flags&3',6002),

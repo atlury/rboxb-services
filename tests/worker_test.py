@@ -196,19 +196,19 @@ def homa():
     with a,c,worker('homa','client',[b,left,peer(y[1])],'homa') as p, \
          worker('homa','server',[d,right,peer(x[1])],'homa') as q:
         assert a.recv(16,socket.MSG_WAITALL)==b'right' and c.recv(16,socket.MSG_WAITALL)==b'left'
-        for proc in p,q:finished(proc,0,b'HEF')
-    print('Simulated Homa mutual request and reply pressure, page return and bound port checks passed')
+        for proc in p,q:finished(proc,0,b'HEJF')
+    print('Simulated Homa mutual request and reply pressure, unrelated two-page RPC, page return and bound port checks passed')
 
-def datagrams(kind,aux):
-    left,right=net['udp']()
+def pressure(kind,aux):
+    left,right=net['tcp' if kind=='iwarp' else 'udp']()
     a,b=pair(socket.SOCK_STREAM);c,d=pair(socket.SOCK_STREAM)
-    with a,c,worker(kind,'client',[b,left,aux[0]],kind) as p,worker(kind,'server',[d,right,aux[1]],kind) as q:
-        for s in (a,c):s.sendall(b'one');s.shutdown(socket.SHUT_WR)
+    for s in (a,c):s.sendall(b'one');s.shutdown(socket.SHUT_WR)
+    with a,c,worker(kind,'client',[b,left,*aux[:1]],kind) as p,worker(kind,'server',[d,right,*aux[1:]],kind) as q:
         for s in (a,c):assert s.recv(32,socket.MSG_WAITALL)==b'one'
         for proc in p,q:
             rc=proc.wait(6)
             events=proc.stderr.read()
-            assert rc==0 and sorted(events)==sorted(b'D' if kind=='quic' else b'DR'),(rc,events)
+            assert rc==0 and sorted(events)==sorted({'quic':b'D','rist':b'DRJ','iwarp':b'J'}[kind]),(rc,events)
     print(kind,'data and control send pressure passed')
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -236,5 +236,7 @@ exec /usr/bin/clang "$@"
         homa()
         keys=net['provision']()
         clock(keys)
-        datagrams('rist',net['udp']())
-        datagrams('quic',net['pins'](keys))
+        pressure('iwarp',())
+        pressure('rist',net['udp']())
+        print('Homa, iWARP and RIST started at 14.95 s and retried after 15 s')
+        pressure('quic',net['pins'](keys))

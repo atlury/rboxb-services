@@ -3,19 +3,28 @@ namespace rb
 // unauthenticated ntpdig. Only a private launcher grant can request a step.
 @repr(C)
 struct Adjustment { sec:i64=0,usec:i64=0 }
+// Linux LP64 timex. ADJ_SETOFFSET | ADJ_NANO takes a relative timespec.
+@repr(C)
+struct ClockStep {
+    modes:u32=0x2100,pad:u32=0,before:[u64;8]=[0u64;8],
+    sec:i64,nsec:i64,after:[u64;15]=[0u64;15]
+}
 extern service Clock {
     fn slew(mut delta:Adjustment,mut prior:Adjustment)->i32 fails { std.os.Errno } = "adjtime"
-    fn set(kind:i32,mut ts:std.os.Timespec)->i32 fails { std.os.Errno } = "clock_settime"
+    fn step(kind:i32,mut ts:ClockStep)->i32 fails { std.os.Errno } = "clock_adjtime"
 }
 fn permitted(current:u64,earliest:u64)->bool {
     earliest>current && earliest-current<=60000000000
 }
 fn advance(utc:u64,end:u64) needs { Io,Clock } fails { std.os.Errno } {
-    // Use the lower bound. Network latency cannot inflate the correction.
-    let ts=std.os.Timespec { sec:(utc/1000000000).to_i64(),nsec:(utc%1000000000).to_i64() }
+    // Add a positive delta to the kernel's current time. A scheduling
+    // delay after sampling must never turn this into a backward step.
     authorized(end)?
-    check(permitted(stamp(0)?,utc))?
-    let _=Clock.set(0,mut ts)?
+    let local=stamp(0)?
+    check(permitted(local,utc))?
+    let delta=utc-local
+    let ts=ClockStep { sec:(delta/1000000000).to_i64(),nsec:(delta%1000000000).to_i64() }
+    let _=Clock.step(0,mut ts)?
 }
 const MAX_RTT:u64=2000
 const BOOTTIME:i32=7
@@ -124,7 +133,7 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
     check(n==1952 || apply || monitor)?
     let pin=[0u8;1952]
     for i:u64 in 0..1952 { pin[i]=config[i] }
-    check(!std.crypto.ct_eq(pin,[0u8;1952]))?
+    check(!std.crypto.ct_eq(pin[32..],[0u8;1920]))?
     let query=[0u8;40]
     for i:u64 in 0..8 { query[i]=b"RBTIME01"[i] }
     let last=0u64

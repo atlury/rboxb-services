@@ -69,6 +69,7 @@ fn accept_crypto(mut stored:std.bytes.Bytes,at:u64,part:[u8]) fails { std.os.Err
     if at==stored.len() { stored.push_bytes(part) }
     else { check(at+part.len<=stored.len() && std.bytes.eq(stored.view_of()[at..at+part.len],part))? }
 }
+const FIRST_CHUNK:u64=1149
 // A provisional route can acknowledge the first fragment without
 // binding the connection to it. Commit only a complete canonical hello.
 fn offer(mut c:Channel,src:u64,dst:u64,data:[u8]) fails { std.os.Errno } {
@@ -86,13 +87,25 @@ fn offer(mut c:Channel,src:u64,dst:u64,data:[u8]) fails { std.os.Errno } {
     if route.client { route.sid=src }
     else { route.cid=src;route.original=dst }
     let trial=std.bytes.Bytes.new()
-    if at==0 {
-        check(n>=4 && part[0]==(if route.client { 2u8 } else { 1u8 }) && get(part,1,3)<=8188)?
-    } else {
-        check(at==c.candidate.len() && route.cid==c.offer.cid && route.sid==c.offer.sid &&
-              (route.client || dst==c.offer.original || dst==route.sid))?
+    if c.candidate.len()!=0 {
+        check(route.cid==c.offer.cid && route.sid==c.offer.sid &&
+              (dst==c.offer.original || dst==route.sid))?
+        // ACK an identical retry without replacing the acknowledged prefix.
+        if at==0 { check(std.bytes.eq(part,c.candidate.view_of()))?;return }
+        check(at==c.candidate.len())?
         route=c.offer
         trial.push_bytes(c.candidate.view_of())
+    } else {
+        check(at==0 && n>=38)?
+        if get(part,1,3)+4>n {
+            // Only ClientHello spans two segments in this fixed profile.
+            check(!route.client && n==FIRST_CHUNK)?
+            let template=std.bytes.Bytes.new()
+            let blank=[0u8;1184]
+            hello(mut template,route,true,part[6..38],blank)
+            let prefix=template.len()-blank.len
+            check(prefix<=n && std.bytes.eq(part[..prefix],template.view_of()[..prefix]))?
+        }
     }
     accept_crypto(mut trial,at,part)?
     let total=4+get(trial.view_of(),1,3)
@@ -103,12 +116,33 @@ fn offer(mut c:Channel,src:u64,dst:u64,data:[u8]) fails { std.os.Errno } {
         let width=if route.client { 1088u64 } else { 1184u64 }
         peer_hello(mut tmp,route,trial.view_of(),mut share[..width])?
     }
-    if !route.client {
+    if !route.client && at==0 {
         let id=[0u8;8];put(mut id,0,route.original,8)
         initial(mut c.first.tx,id,false)?
     }
     if trial.len()==total { c.r=route;c.hello=move trial }
     else { c.offer=route;c.candidate=move trial }
+}
+test "an acknowledged hello prefix survives retries until its own continuation" {
+    let r=Route { client:false,sid:3 }
+    let c=Channel { r,offer:r,candidate:std.bytes.Bytes.new(),hello:std.bytes.Bytes.new(),auth:std.bytes.Bytes.new(),deadline:TIMEOUT }
+    let tr=std.bytes.Bytes.new()
+    hello(mut tr,Route { client:true,cid:1,original:2 },true,[0u8;32],[0u8;1184])
+    for at in [0u64,FIRST_CHUNK] {
+        let n=std.num.min(tr.len()-at,FIRST_CHUNK)
+        let frame=std.bytes.Bytes.new()
+        try {
+            frame.push_byte(6);vi(mut frame,at)?;vi(mut frame,n)?
+            frame.push_bytes(tr.view_of()[at..at+n])
+            offer(mut c,1,2,frame.view_of())?
+            if at==0 {
+                offer(mut c,1,2,frame.view_of())?
+                let rejected=try { offer(mut c,1,4,frame.view_of())?;false } catch { _=>true }
+                assert rejected && c.offer.original==2 && c.hello.len()==0
+            }
+        } catch { _=>assert false }
+    }
+    assert c.r.cid==1 && c.r.original==2 && std.bytes.eq(c.hello.view_of(),tr.view_of())
 }
 fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.Errno } {
     let pos=1u64
@@ -229,14 +263,16 @@ fn probe(t:Timer)->u64 {
     if p<20 { 20 } else if p>TIMEOUT { TIMEOUT } else { p }
 }
 fn backoff(delay:u64)->u64 { if delay<TIMEOUT/2 { delay*2 } else { TIMEOUT } }
+fn waiting_credit(done:bool,credit:u64,cost:u64)->bool { !done && credit<cost }
 fn reliable(mut c:Channel,level:u8,frame:[u8]) needs { Io } fails { std.os.Errno } {
     let delay=probe(c.timer)
     c.flight=Flight { level }
     for attempt:u64 in 0..c.flight.sent.len {
         check(now()?<earlier(c.deadline,c.delivery))?
-        while !c.r.client && !c.validated && c.credit<packet_size(level,frame.len) {
+        while !c.r.client && !c.validated && waiting_credit(c.flight.done,c.credit,packet_size(level,frame.len)) {
             step(mut c,0,c.deadline)?
         }
+        if c.flight.done { return }
         transmit(mut c,level,frame,true)?
         let start=now()?;let end=start+delay
         while !c.flight.done && now()?<end { step(mut c,0,end)? }
@@ -251,7 +287,7 @@ fn reliable(mut c:Channel,level:u8,frame:[u8]) needs { Io } fails { std.os.Errno
 fn send_crypto(mut c:Channel,level:u8,data:[u8]) needs { Io } fails { std.os.Errno } {
     let at=0u64
     while at<data.len {
-        let n=std.num.min(data.len-at,if level==FIRST { 1149u64 } else { 1100u64 })
+        let n=std.num.min(data.len-at,if level==FIRST { FIRST_CHUNK } else { 1100u64 })
         let frame=std.bytes.Bytes.new()
         frame.push_byte(6);vi(mut frame,at)?;vi(mut frame,n)?
         frame.push_bytes(data[at..at+n])
@@ -377,7 +413,7 @@ fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {
     for i:u64 in 0..32 { seed[i]=keys[i] }
     for i:u64 in 0..1952 { pin[i]=keys[32+i] }
     mldsa65_keygen(seed,mut local)
-    check(!padding(seed) && !padding(pin) && !std.crypto.ct_eq(pin,local.pk))?
+    check(!padding(seed) && !padding(pin[32..]) && !std.crypto.ct_eq(pin,local.pk))?
     let ids=[0u8;16];let _=KeyOS.random(mut ids)?
     let a=get(ids,0,8);let b=get(ids,8,8)
     check(a!=0 && b!=0 && a!=b)?
@@ -390,6 +426,9 @@ fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {
     pump(mut c)?
 }
 fn counterexample()->u64 {
+    for credit:u64 in 1199..1202 {
+        if waiting_credit(true,credit,1200) || waiting_credit(false,credit,1200)!=(credit==1199) { return 5702 }
+    }
     let window=Received {}
     if !fresh(mut window,0) || fresh(mut window,0) || !fresh(mut window,64) { return 5700 }
     if !fresh(mut window,1) || fresh(mut window,1) || fresh(mut window,0) { return 5701 }
@@ -447,7 +486,7 @@ fn counterexample()->u64 {
     }
     // Four-octet packet number, authentication tag, largest offset,
     // length and frame type all fit the minimum QUIC datagram budget.
-    for n:u64 in 0..1150 {
+    for n:u64 in 0..(FIRST_CHUNK+1) {
         let ok=try {
             let len=varint_len(n)?
             let first=n+46+1+varint_len(8192)?+len

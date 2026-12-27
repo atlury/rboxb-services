@@ -8,6 +8,8 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdint.h>
+#include <stddef.h>
+#include <sys/timex.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
@@ -21,6 +23,11 @@ static int packet(void) { return test("ipc") || test("seat") || test("audio"); }
 static void mark(char c) { assert(write(2,&c,1)==1); }
 static int again(int e) { errno=e;return -1; }
 static int polls,reads,writes,changed,late;
+// First local input at 14.950 s, first retry at 15.050 s. Ordinary
+// monotonic time resumes on retry so shutdown timers still run.
+static int idle_phase;
+static int near_idle(void) { return test("homa") || test("rist") || test("iwarp"); }
+static struct timespec retry_time;
 static int wait_write[6];
 // A one-byte source grows between two observations. The second fstat must
 // be the post-copy check, after the single approved byte has been consumed.
@@ -44,6 +51,13 @@ int poll(struct pollfd *f,nfds_t n,int ms) {
         }
     }
     int rc=real(poll)(f,n,ms);
+    if (rc>0 && idle_phase==2) {
+        assert(n==3 && f[1].fd==4 && (f[1].events&POLLOUT));
+        assert(real(clock_gettime)(CLOCK_MONOTONIC,&retry_time)==0);
+        idle_phase=3;mark('J');
+    }
+    if (rc>0 && n==3 && f[0].fd==3 && (f[0].revents&POLLIN) && near_idle() && !idle_phase)
+        idle_phase=1;
     if (rc>0 && !late && ((test("late-seat") && n==1 && (f[0].revents&POLLIN)) ||
                           (test("late-iwarp") && n==3 && (f[1].revents&POLLIN)))) {
         late=6;mark('L');
@@ -56,6 +70,7 @@ ssize_t recv(int fd,void *p,size_t n,int flags) {
         if (test("ipc")) assert(fcntl(3,F_GETFD)==FD_CLOEXEC && fcntl(15,F_GETFD)<0 && errno==EBADF);
         mark('I');return again(EINTR);
     }
+    if (fd==3 && near_idle() && !idle_phase) return again(EAGAIN);
     ssize_t rc=real(recv)(fd,p,n,flags);
     if (test("revoke") && fd==4 && rc>0 && (size_t)rc==n) {
         // Simulate controller EOF during the final network read.
@@ -73,6 +88,10 @@ ssize_t send(int fd,const void *p,size_t n,int flags) {
             mark('W');
         }
         if (writes==4 && test("time")) { assert(n==19);mark('S'); }
+    }
+    if (fd==4 && idle_phase==1) {
+        idle_phase=2;
+        if (test("iwarp")) return again(EAGAIN);
     }
     if ((fd==4 || fd==5) && (test("rist") || test("quic"))) {
         static unsigned char first[2][1200];
@@ -94,13 +113,22 @@ ssize_t send(int fd,const void *p,size_t n,int flags) {
 int clock_gettime(clockid_t c,struct timespec *ts) {
     int r=real(clock_gettime)(c,ts);
     if ((test("time") || test("revoke")) && c==CLOCK_REALTIME) ts->tv_sec-=20;
+    if (c==CLOCK_MONOTONIC && near_idle()) {
+        int64_t ns=idle_phase==0?0:14950000000LL;
+        if (idle_phase==3) ns+=100000000LL+(ts->tv_sec-retry_time.tv_sec)*1000000000LL+ts->tv_nsec-retry_time.tv_nsec;
+        ts->tv_sec=1000+ns/1000000000;ts->tv_nsec=ns%1000000000;
+    }
     if (c==CLOCK_MONOTONIC) ts->tv_sec+=late;
     if (test("nsec") && c==CLOCK_MONOTONIC) ts->tv_nsec=1000000000;
     return r;
 }
-int clock_settime(clockid_t c,const struct timespec *ts) {
+_Static_assert(sizeof(struct timex)==208 && offsetof(struct timex,time)==72 &&
+               (ADJ_SETOFFSET|ADJ_NANO)==0x2100, "Linux LP64 clock ABI");
+int clock_adjtime(clockid_t c,struct timex *ts) {
     if (test("revoke")) { mark('T');return again(ECANCELED); }
-    assert(test("time") && !changed && c==CLOCK_REALTIME && ts->tv_sec>0);
+    assert(test("time") && !changed && c==CLOCK_REALTIME);
+    assert(ts->modes==(ADJ_SETOFFSET|ADJ_NANO) && ts->time.tv_sec>=17 && ts->time.tv_sec<=20);
+    assert(ts->time.tv_usec>=0 && ts->time.tv_usec<1000000000);
     changed=1;return 0;
 }
 
@@ -140,7 +168,7 @@ int snd_pcm_close(void *p) { assert(p==&pcm);return 0; }
 // must consume one queued completion before the first request can be sent.
 struct pool { unsigned char *base;size_t size; };
 struct tx { uint64_t id,cookie,*out; };
-struct rx { uint64_t id,cookie;uint32_t count,reserved,offset; };
+struct rx { uint64_t id,cookie;uint32_t count,reserved,offset[16]; };
 struct record { uint64_t id,cookie;unsigned char data[128]; };
 static struct pool pool;
 static int ready,returned,reply;
@@ -157,7 +185,7 @@ int setsockopt(int fd,int level,int key,const void *val,socklen_t len) {
 }
 ssize_t sendmsg(int fd,const struct msghdr *m,int flags) {
     assert(test("homa") && fd==4 && m->msg_iovlen==1 && flags&MSG_DONTWAIT);
-    if (!ready) { mark('E');return again(EAGAIN); }
+    if (!ready) { assert(idle_phase==1);idle_phase=2;mark('E');return again(EAGAIN); }
     const struct tx *a=m->msg_control;
     if (a->id && !reply++) { mark('F');return again(EAGAIN); }
     size_t n=m->msg_iov[0].iov_len;
@@ -172,13 +200,22 @@ ssize_t sendmsg(int fd,const struct msghdr *m,int flags) {
 ssize_t recvmsg(int fd,struct msghdr *m,int flags) {
     assert(test("homa") && fd==4 && flags&MSG_DONTWAIT);
     struct rx *a=m->msg_control;
-    assert(a->count==(unsigned)returned && (!returned || a->offset==32));returned=0;
+    assert(m->msg_controllen==sizeof(*a) && a->count==(unsigned)returned && !a->id && !a->cookie);
+    if (returned==2) assert(a->offset[0]==0 && a->offset[1]==65536);
+    if (returned==1) assert(a->offset[0]==32);
+    returned=0;
     struct record r;
     ssize_t n=recvfrom(fd,&r,sizeof(r),flags,m->msg_name,&m->msg_namelen);
     if (n<0) return n;
-    if (!ready) { assert(n==1);ready=1;return again(EAGAIN); }
+    if (!ready) {
+        // An unrelated two-page RPC precedes the regular exchanges.
+        assert(n==1);ready=1;
+        ((struct sockaddr_in*)m->msg_name)->sin_port=htons(30000);
+        a->id=7;a->count=2;a->offset[0]=0;a->offset[1]=65536;returned=2;
+        return 65537;
+    }
     assert(n>=24);
     memcpy(pool.base+32,r.data,n-16);
-    a->id=r.id;a->cookie=r.cookie;a->count=1;a->offset=32;returned=1;
+    a->id=r.id;a->cookie=r.cookie;a->count=1;a->offset[0]=32;returned=1;
     return n-16;
 }

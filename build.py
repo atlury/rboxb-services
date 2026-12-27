@@ -64,7 +64,7 @@ def package(p,name,arm=False,cli=CLI):
         caps='.Env'
         modules=[name[4:]]
         extra=""
-        if name=="rbd-time":extra=",Clock";symbols+=',"clock_settime","adjtime"'
+        if name=="rbd-time":extra=",Clock";symbols+=',"clock_adjtime","adjtime"'
         if name=="rbd-homa":
             symbols+=',"mmap","munmap","memcpy","memmove","sendmsg","recvmsg","setsockopt","close"'
             extra=",Homa"

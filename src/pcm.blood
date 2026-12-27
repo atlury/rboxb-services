@@ -55,11 +55,6 @@ fn play(out:Sink) needs { Pcm } fails { std.os.Errno } {
     if state==3 { return } // Already running after an automatic start.
     if state!=2 || Pcm.start(out.audio.ptr)<0 { fail bad() }
 }
-// The direct presenter reuses the stream after draining it.
-fn stop(out:Sink) needs { Pcm } fails { std.os.Errno } {
-    let rc=Pcm.drop(out.audio.ptr)
-    if (rc<0 && !interrupted(rc.to_i64())) || Pcm.prepare(out.audio.ptr)<0 { fail bad() }
-}
 fn elapsed(out:Sink,sent:u64)->u64 needs { Pcm } fails { std.os.Errno } {
     let delay=Delay {}
     let r=Pcm.delay(out.audio.ptr,mut delay)
