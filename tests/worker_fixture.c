@@ -24,6 +24,11 @@ static void mark(char c) { assert(write(2,&c,1)==1); }
 static int again(int e) { errno=e;return -1; }
 static int polls,reads,writes,changed,late;
 static int boot_reads,half,linger,credited;
+static int dropped,late_report,refusal,quic_end,delay_send;
+int shutdown(int fd,int how) {
+    if (test("quic-end") && fd==3 && how==SHUT_WR) quic_end=1;
+    return real(shutdown)(fd,how);
+}
 static struct timespec drained;
 // First local input at 14.950 s, first retry at 15.050 s. Ordinary
 // monotonic time resumes on retry so shutdown timers still run.
@@ -52,6 +57,14 @@ int poll(struct pollfd *f,nfds_t n,int ms) {
             assert(real(poll)(f,n,0)==0);
             mark('B');changed++;
         }
+    }
+    if (test("quic-end") && quic_end==3 && n==3 && (f[1].events&POLLOUT)) {
+        assert(ms>0 && ms<=1400);mark('B');quic_end=4;
+    }
+    if (test("queue-time") && delay_send==2) {
+        // A 500 ms wait for local writability must leave a future probe.
+        assert(n==3 && f[1].fd==4 && (f[1].events&POLLIN) && ms>0);
+        delay_send=3;mark('P');
     }
     int rc=real(poll)(f,n,ms);
     if (rc>0 && n==3 && test("half")) {
@@ -86,7 +99,15 @@ ssize_t recv(int fd,void *p,size_t n,int flags) {
     // Force the reverse EOF through the next poll, across the old deadline.
     if (test("half") && half==2) return again(EAGAIN);
     if (fd==3 && near_idle() && !idle_phase) return again(EAGAIN);
+    if (fd==5 && test("early-refusal")) { mark('E');return again(ECONNREFUSED); }
+    if (fd==5 && test("late-refusal") && refusal==1) {
+        refusal=2;mark('R');return again(ECONNREFUSED);
+    }
     ssize_t rc=real(recv)(fd,p,n,flags);
+    if (test("late-refusal") && fd==5 && rc==52 && ((unsigned char *)p)[51]==1) credited=1;
+    if (test("closed-time") && fd==4 && rc>0 && (size_t)rc==n) {
+        assert(!real(shutdown)(4,SHUT_RDWR));mark('C');
+    }
     // Only the three-byte stream data packet exceeds 34 bytes with a
     // short header. Advance after receiving it, before accepting its bytes.
     if (incoming_quic() && !idle_phase && fd==4 && rc>34 && !(((unsigned char *)p)[0]&128))
@@ -115,6 +136,24 @@ ssize_t send(int fd,const void *p,size_t n,int flags) {
         if (credited) { linger=1;mark('B'); }
         return again(EAGAIN);
     }
+    if (fd==5 && n==52 && ((const unsigned char *)p)[51]==1) {
+        if (test("lose-report") && !dropped++) { mark('D');return (ssize_t)n; }
+        // Both FINs have been credited. Force the two Linux reporting
+        // paths, independent of when loopback delivers ICMP.
+        if (test("late-refusal") && credited && ++late_report==2) {
+            refusal=1;mark('S');return again(ECONNREFUSED);
+        }
+    }
+    if (test("quic-end") && fd==4 && quic_end) {
+        if (quic_end==1) { mark('D');quic_end=2;return (ssize_t)n; }
+        if (quic_end==2) { quic_end=3;return again(EAGAIN); }
+        if (quic_end==4) { mark('R');quic_end=5;return again(ECONNREFUSED); }
+    }
+    if (test("queue-time") && fd==4 && n>900 && !(((const unsigned char *)p)[0]&128)) {
+        if (!delay_send) { delay_send=1;mark('Q');return again(EAGAIN); }
+        assert(delay_send!=2);
+        if (delay_send==1) delay_send=2;
+    }
     if (test("quic-rx") && fd==3 && idle_phase==1) {
         assert(n==3);idle_phase=2;
         return real(send)(fd,p,1,flags);
@@ -142,7 +181,7 @@ ssize_t send(int fd,const void *p,size_t n,int flags) {
 }
 int clock_gettime(clockid_t c,struct timespec *ts) {
     int r=real(clock_gettime)(c,ts);
-    if ((test("time") || test("revoke") || test("suspend") || test("slew")) && c==CLOCK_REALTIME) ts->tv_sec-=20;
+    if ((test("time") || test("closed-time") || test("revoke") || test("suspend") || test("slew")) && c==CLOCK_REALTIME) ts->tv_sec-=20;
     if (c==CLOCK_BOOTTIME && (test("suspend") || test("slew"))) {
         // Step has start and finish. Slew also samples local offset on three rounds.
         if (++boot_reads==(test("suspend")?3:10)) { ts->tv_sec+=5;mark('B'); }
@@ -160,6 +199,10 @@ int clock_gettime(clockid_t c,struct timespec *ts) {
         if (idle_phase==3) ns+=100000000LL+(ts->tv_sec-retry_time.tv_sec)*1000000000LL+ts->tv_nsec-retry_time.tv_nsec;
         ts->tv_sec=1000+ns/1000000000;ts->tv_nsec=ns%1000000000;
     }
+    if (c==CLOCK_MONOTONIC && delay_send) {
+        ts->tv_nsec+=500000000;
+        if (ts->tv_nsec>=1000000000) { ts->tv_nsec-=1000000000;ts->tv_sec++; }
+    }
     if (c==CLOCK_MONOTONIC) ts->tv_sec+=late;
     if (test("nsec") && c==CLOCK_MONOTONIC) ts->tv_nsec=1000000000;
     return r;
@@ -168,9 +211,10 @@ _Static_assert(sizeof(struct timex)==208 && offsetof(struct timex,time)==72 &&
                (ADJ_SETOFFSET|ADJ_NANO)==0x2100, "Linux LP64 clock ABI");
 int clock_adjtime(clockid_t c,struct timex *ts) {
     if (test("revoke") || test("suspend")) { mark('T');return again(ECANCELED); }
-    assert(test("time") && !changed && c==CLOCK_REALTIME);
+    assert((test("time") || test("closed-time")) && !changed && c==CLOCK_REALTIME);
     assert(ts->modes==(ADJ_SETOFFSET|ADJ_NANO) && ts->time.tv_sec>=17 && ts->time.tv_sec<=20);
     assert(ts->time.tv_usec>=0 && ts->time.tv_usec<1000000000);
+    if (test("closed-time")) { mark('A');return 0; }
     changed=1;return 0;
 }
 

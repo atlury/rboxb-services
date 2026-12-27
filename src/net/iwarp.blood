@@ -187,7 +187,7 @@ fn counterexample()->u64 {
         if !valid(b,1) || valid(b,2) || valid(b[..27],1) { return 8200+n }
         for i:u64 in 20+n..24 {
             b[i]=1;stamp_crc(mut b)
-            if valid(b,1) { return 8210+i }
+            if valid(b,1) { return 8210+(n-1)*4+(i-21) }
             b[i]=0
         }
         stamp_crc(mut b);b[20]=1

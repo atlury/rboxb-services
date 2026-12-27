@@ -174,6 +174,14 @@ def clock(keys):
          worker('time','client',[b,left,config(keys['server.pub']+b'ADVANCE1')],'revoke') as client:
         finished(client,1,b'X')
         finished(server,0)
+    a,b=pair(socket.SOCK_STREAM)
+    left,right=net['tcp']()
+    ctl,host=pair(socket.SOCK_STREAM)
+    with a,ctl,worker('time','server',[host,right,config(keys['server.seed'])],'server') as server, \
+         worker('time','client',[b,left,config(keys['server.pub']+b'ADVANCE1')],'closed-time') as client:
+        assert len(a.recv(24,socket.MSG_WAITALL))==24
+        finished(client,0,b'CA')
+        finished(server,0)
     print('Controller revocation before simulated clock change, one approved change, full report socket, interrupted and short writes passed')
 
 def suspend(keys,slew):
@@ -213,6 +221,37 @@ def linger():
         finished(p,0,b'BD')
         finished(q,0)
     print('RIST late final report retained all four linger intervals')
+
+def udp_shutdown(keys):
+    left,right=net['udp']()
+    control,peer=net['udp']()
+    a,b=pair(socket.SOCK_STREAM)
+    with a,right,peer,worker('rist','client',[b,left,control],'early-refusal') as p:
+        finished(p,1,b'E')
+    left,right=net['udp']()
+    control,peer=net['udp']()
+    a,b=pair(socket.SOCK_STREAM);c,d=pair(socket.SOCK_STREAM)
+    for s in (a,c):s.shutdown(socket.SHUT_WR)
+    with a,c,worker('rist','client',[b,left,control],'lose-report') as p, \
+         worker('rist','server',[d,right,peer],'late-refusal') as q:
+        assert not a.recv(1) and not c.recv(1)
+        finished(p,0,b'D')
+        finished(q,0,b'SR')
+    left,right=net['udp']()
+    client,server=net['pins'](keys)
+    a,b=pair(socket.SOCK_STREAM);c,d=pair(socket.SOCK_STREAM)
+    with a,c,worker('quic','client',[b,left,client],'queue-time') as p, \
+         worker('quic','server',[d,right,server],'quic-end') as q:
+        payload=bytes(1024)
+        a.sendall(payload)
+        assert c.recv(len(payload),socket.MSG_WAITALL)==payload
+        c.shutdown(socket.SHUT_WR)
+        assert not a.recv(1)
+        a.shutdown(socket.SHUT_WR)
+        assert not c.recv(1)
+        finished(p,0,b'QP')
+        finished(q,0,b'DBR')
+    print('Direct UDP early refusal, lost final report, late refusal, queued data and final ACK pressure passed')
 
 def negotiation():
     a,b=pair(socket.SOCK_STREAM)
@@ -307,6 +346,7 @@ exec /usr/bin/clang "$@"
         half_close(True)
         half_close(False)
         linger()
+        udp_shutdown(keys)
         pressure('iwarp',())
         pressure('rist',net['udp']())
         pressure('quic',net['pins'](keys))

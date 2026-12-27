@@ -76,8 +76,7 @@ fn transmit(mut c:Channel,level:u8,frame:[u8],track:bool) needs { Io } fails { s
     // on the wire. Retry these exact bytes without resealing the packet.
     let end=earlier(c.deadline,c.delivery)
     loop {
-        let sent=send(NET,buf[..n])?
-        if sent!=0 { check(sent==n)?;break }
+        if udp_write(NET,buf[..n],c.lingering)? { break }
         wait(0,WRITE,0,end)?
         if now()?>=end {
             if c.lingering { return }
@@ -240,6 +239,8 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
         check(c.confirmed && var(data,mut pos)?==0)?
         let at=var(data,mut pos)?;let n=var(data,mut pos)?
         check(n==data.len-pos && at+n<=268435456)?
+        // Only a zero-length FIN at the delivered end can be repeated.
+        if data[0]==15 { check(n==0 && at==c.offset)? }
         if at<c.offset || c.finished { check(at+n<=c.offset)? }
         else if n>0 {
             check(n<=1100 && data[0]==14 && at-c.offset<8*1100)?
@@ -386,7 +387,7 @@ fn step(mut c:Channel,local:i16,until:u64) needs { Io } fails { std.os.Errno } {
     let buf=[0u8;1200]
     for k:u64 in 0..8 {
         if c.lingering && now()?>=limit { return }
-        let n=receive(NET,mut buf,true)?
+        let n=udp_read(NET,mut buf,c.lingering)?
         if n<=0 { break }
         incoming(mut c,mut buf[..n.to_u64()])?
         if !c.confirmed || c.flight.count!=0 { break }
@@ -520,6 +521,9 @@ fn exchange(mut c:Channel,local:DsaKeyPair,pin:[u8;1952]) needs { KeyOS,Io } fai
         reliable(mut c,APP,b"\x1e")?
     }
     retire(mut c.first);retire(mut c.hs)
+    c.hello=std.bytes.Bytes.new()
+    c.candidate=std.bytes.Bytes.new()
+    c.auth=std.bytes.Bytes.new()
 }
 // Slide only over the contiguous acknowledged prefix. Each slot owns a
 // bounded history of packet numbers and a fixed progress deadline.
@@ -604,6 +608,7 @@ fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {
     check(option(AUX,39)?==1 && option(AUX,3)?==5)?
     let keys=[0u8;1984];defer std.mem.volatile_zero(mut keys)
     check(receive(AUX,mut keys,true)?==1984)?
+    let _=Io.close_range(5,5,0)?
     let local=DsaKeyPair {};defer std.mem.volatile_zero(mut local.sk)
     let pin=[0u8;1952];let seed=[0u8;32];defer std.mem.volatile_zero(mut seed)
     for i:u64 in 0..32 { seed[i]=keys[i] }

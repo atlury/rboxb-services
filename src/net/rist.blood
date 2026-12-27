@@ -76,11 +76,10 @@ fn report(mut p:[u8],tx:Flow,rx:Flow)->u64 {
 fn addressed(target:u64,tx:u64,rx:u64,ack:u64,n:u64)->bool {
     target==tx || (target==0 && rx==0 && ack==0 && n==52)
 }
-fn datagram(fd:i32,data:[u8])->bool needs { Io } fails { std.os.Errno } {
-    let n=send(fd,data)?
-    check(n==0 || n==data.len)?
-    n!=0
+fn gap_report(prior:u64,t:u64,nack_at:u64)->u64 {
+    std.num.min(prior,std.num.max(t,nack_at))
 }
+fn repeat_nack(t:u64)->u64 { t+2*NACK }
 fn control(mut tx:Flow,mut rx:Flow,p:[u8],repair:bool)->bool {
     if (p.len!=52 && p.len!=68 && p.len!=72) || get(p,0,4)!=0x80c90001 || get(p,8,4)!=0x81ca0004 ||
         get(p,16,2)!=264 || get(p,26,2)!=0 || get(p,28,4)!=0x80cc0005 || get(p,36,4)!=0x52424431 { return false }
@@ -140,13 +139,13 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
         check(t<end)?
         let delivered=rx.first;let credited=tx.first
         for attempt:u64 in 0..8 {
-            let ctrl=receive(AUX,mut p,true)?
+            let ctrl=udp_read(AUX,mut p,finish!=0)?
             if ctrl<0 { break }
             let valid=control(mut tx,mut rx,p[..ctrl.to_u64()],t>=repair_at)
             if valid && ctrl>=68 && t>=repair_at { repair_at=t+NACK }
         }
         for attempt:u64 in 0..WINDOW {
-            let packet=receive(NET,mut p,true)?
+            let packet=udp_read(NET,mut p,finish!=0)?
             if packet<0 { break }
             if packet>=16 && (get(p,8,4)&2)!=(id&2) { let _=incoming(mut rx,p[..packet.to_u64()]) }
         }
@@ -165,13 +164,13 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
             if rx.fin || rx.first%16==0 { report_at=t }
         }
         if rx.first<rx.next && rx.slots[rx.first%WINDOW].len==0 {
-            report_at=std.num.min(report_at,std.num.max(t,nack_at))
+            report_at=gap_report(report_at,t,nack_at)
         }
         if tx.retries!=0 {
             for n:u64 in tx.first..tx.next {
                 let i=n%WINDOW;let bit=1u64<<i
                 if tx.retries&bit==0 { continue }
-                if !datagram(NET,tx.slots[i].data[..tx.slots[i].len])? { break }
+                if !udp_write(NET,tx.slots[i].data[..tx.slots[i].len],false)? { break }
                 tx.retries^=bit
                 if tx.retries==0 { break }
             }
@@ -187,7 +186,7 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
                 queued=true
             }
         }
-        if queued && datagram(NET,tx.slots[i].data[..tx.slots[i].len])? {
+        if queued && udp_write(NET,tx.slots[i].data[..tx.slots[i].len],false)? {
             queued=false;tx.next+=1
             if tx.fin || tx.next-tx.first==WINDOW { report_at=t }
         }
@@ -197,10 +196,10 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
         outbound=pending(outbound,queued || tx.first<tx.next,credited!=tx.first,t)
         if t>=report_at {
             let n=report(mut rtcp,tx,rx)
-            blocked= !datagram(AUX,rtcp[..n])?
+            blocked= !udp_write(AUX,rtcp[..n],finish!=0)?
             if !blocked {
                 report_at=t+INTERVAL
-                if n>=68 { nack_at=t+2*NACK;report_at=nack_at }
+                if n>=68 { nack_at=repeat_nack(t);report_at=nack_at }
             }
         }
         if !blocked && !queued && tx.fin && tx.first==tx.next && rx.fin && finish==0 {
@@ -262,6 +261,8 @@ fn counterexample()->u64 {
         pending(0,true,false,5)!=15005 || pending(7,false,true,5)!=0 { return 5302 }
     if !addressed(0,2,0,0,52) || addressed(0,2,4,0,52) || addressed(0,2,0,1,52) ||
         addressed(0,2,0,0,68) || !addressed(2,2,4,0,68) { return 5303 }
+    if repeat_nack(7)!=39 { return 5307 }
+    if gap_report(87,20,39)!=39 || gap_report(87,50,39)!=50 || gap_report(19,20,39)!=19 { return 5308 }
     // Three missing serials span the 16-bit wrap, with one present
     // between them. The received NACK must mark only the gaps.
     let p=[0u8;68]

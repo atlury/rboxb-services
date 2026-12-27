@@ -44,7 +44,7 @@ fn stamp(clock:i32)->u64 needs { Io } fails { std.os.Errno } {
 // grant, including while a network exchange is in progress.
 fn network_event(event:i16,ms:i32)->i16 needs { Io } fails { std.os.Errno } {
     let f=Interests { local:watch(LOCAL,READ),net:watch(NET,event),aux:watch(-1,0) }
-    let _=try { Io.poll(mut f,2,ms)? } catch {
+    let _=try { Io.poll(mut f,if event==0 { 1u64 } else { 2u64 },ms)? } catch {
         std.os.Errno { code }=>{ if retry(code) { return -1 };fail std.os.Errno { code } },
     }
     check(f.local.ready==0)?
@@ -109,6 +109,7 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
         let pair=DsaKeyPair {};defer std.mem.volatile_zero(mut pair.sk)
         let config=[0u8;40];defer std.mem.volatile_zero(mut config)
         let n=receive(AUX,mut config,true)?
+        let _=Io.close_range(5,5,0)?
         check((n==32 || (n==40 && std.bytes.eq(config[32..],b"WATCH001"))) && !std.crypto.ct_eq(config[..32],[0u8;32]))?
         let seed=[0u8;32];defer std.mem.volatile_zero(mut seed)
         for i:u64 in 0..32 { seed[i]=config[i] }
@@ -132,6 +133,7 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
     }
     let config=[0u8;1960]
     let n=receive(AUX,mut config,true)?
+    let _=Io.close_range(5,5,0)?
     let apply=n==1960 && std.bytes.eq(config[1952..],b"ADVANCE1")
     let adjust=n==1960 && std.bytes.eq(config[1952..],b"SLEW0001")
     let monitor=adjust || (n==1960 && std.bytes.eq(config[1952..],b"WATCH001"))

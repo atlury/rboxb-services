@@ -107,7 +107,19 @@ def iwarp():
             y.sendall(reply)
             y.shutdown(socket.SHUT_WR)
             assert p.wait(4)==1 and a.recv(1)==b''
-    print('iwarp incomplete reply and CRC failure refused')
+    for length in (17,8211):
+        a,b=socket.socketpair()
+        x,y=tcp()
+        with a,y,spawn('iwarp','client',[b,x]) as p:
+            try:
+                y.settimeout(3)
+                assert y.recv(20,socket.MSG_WAITALL)==b'MPA ID Req Frame\x40\1\0\0'
+                y.sendall(b'MPA ID Rep Frame\x40\1\0\0'+length.to_bytes(2,'big'))
+                # Do not signal EOF or provide any payload.
+                assert p.wait(3)==1
+            finally:
+                if p.poll() is None:p.kill()
+    print('iwarp invalid lengths, incomplete reply and CRC failure refused')
 @contextlib.contextmanager
 def loss():
     import select
@@ -248,7 +260,7 @@ def quic_loss():
     assert seen=={'initial','handshake','application','duplicate'},seen
     print('quic lost Initial, damaged Handshake and application packets, duplicate delivery OK')
 
-def partial_record():
+def partial_record(coalesced=False):
     # One byte of an inbound length has arrived. Traffic sent by the
     # local desktop must not renew that partial record's deadline.
     ctl,app=socket.socketpair()
@@ -257,8 +269,21 @@ def partial_record():
         try:
             peer.settimeout(3)
             assert peer.recv(20,socket.MSG_WAITALL)==b'MPA ID Req Frame\x40\1\0\0'
-            peer.sendall(b'MPA ID Rep Frame\x40\1\0\0'+bytes(1))
+            peer.sendall(b'MPA ID Rep Frame\x40\1\0\0')
+            prefix=b''
+            if coalesced:
+                # Collect valid serials and return two frames plus part
+                # of the third in one write. Keep the reverse lane busy.
+                for word in (b'aa',b'bb',b'cc'):
+                    ctl.sendall(word)
+                    prefix+=peer.recv(28,socket.MSG_WAITALL)
+                assert len(prefix)==84
+                prefix=prefix[:-1]
             start=time.monotonic()
+            peer.sendall(prefix or bytes(1))
+            if coalesced:
+                ctl.settimeout(3)
+                assert ctl.recv(4,socket.MSG_WAITALL)==b'aabb'
             for i in range(4):
                 ctl.sendall(b'ok')
                 assert len(peer.recv(28,socket.MSG_WAITALL))==28
@@ -295,7 +320,8 @@ if __name__=='__main__':
         benchmark('rist',udp(),udp())
         benchmark('quic',udp(),pins(provision()))
     elif sys.argv[2:]==['--deadline']:
-        partial_record()
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(partial_record,(False,True)))
     elif len(sys.argv)==2:
         refuse()
         iwarp()

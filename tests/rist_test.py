@@ -113,6 +113,25 @@ def interop(spawn):
         assert proc.wait(timeout=3) == 0
     print('rist independent RBD1 peer, 32-slot credit, NACK, sequence wrap and ordered FIN passed')
 
+def pacing(spawn):
+    # Aggregate several gaps so scheduler noise in a single interval
+    # cannot make an early repeated report look on time.
+    with session(spawn) as (app,data,ctrl,worker,proc):
+        data.send(rtp(1,b'x'))
+        wanted=report(worker,0,PEER,0,(65535,0))
+        next_report(ctrl,wanted)
+        start=time.monotonic()
+        for _ in range(6):
+            until=time.monotonic()+1
+            while time.monotonic()<until:
+                ctrl.send(report(PEER,2,worker,0))
+                if select.select([ctrl],[],[],0.004)[0] and ctrl.recv(2048)==wanted:
+                    break
+            else:
+                raise AssertionError('missing repeated gap report')
+        assert time.monotonic()-start>=0.16
+        assert proc.poll() is None
+
 def timeout_case(spawn,mode):
     with session(spawn) as (app,data,ctrl,worker,proc):
         start = time.monotonic()
@@ -144,6 +163,7 @@ if __name__ == '__main__':
         raise SystemExit('usage: rist_test.py BIN [--deadline]')
     spawn = runpy.run_path(str(Path(__file__).with_name('net_test.py')))['spawn']
     interop(spawn)
+    pacing(spawn)
     if '--deadline' in sys.argv:
         with ThreadPoolExecutor(3) as pool:
             jobs = [pool.submit(timeout_case,spawn,mode) for mode in ('idle','gap','credit')]

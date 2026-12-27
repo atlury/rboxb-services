@@ -70,6 +70,28 @@ fn send(fd:i32,data:[u8])->u64 needs { Io } fails { std.os.Errno } {
     check(n>0 && n.to_u64()<=data.len)?
     n.to_u64()
 }
+// A connected UDP socket may surface refusal of an earlier datagram
+// on either recv or send. Only completed transfers can lose a linger
+// packet this way. Leave the original deadline and retry cadence intact.
+const UDP_REFUSED:i32=111 // Linux ECONNREFUSED
+fn udp_read(fd:i32,mut buf:[u8],linger:bool)->i64 needs { Io } fails { std.os.Errno } {
+    try { receive(fd,mut buf,true)? } catch {
+        std.os.Errno { code }=>{
+            if linger && code==UDP_REFUSED { return -1 }
+            fail std.os.Errno { code }
+        },
+    }
+}
+fn udp_write(fd:i32,data:[u8],linger:bool)->bool needs { Io } fails { std.os.Errno } {
+    let n=try { send(fd,data)? } catch {
+        std.os.Errno { code }=>{
+            if linger && code==UDP_REFUSED { return true }
+            fail std.os.Errno { code }
+        },
+    }
+    check(n==0 || n==data.len)?
+    n!=0
+}
 fn option(fd:i32,key:i32)->u32 needs { std.os.Libc } fails { std.os.Errno } {
     let value=std.os.SockValue { bytes:[0u8;128] }
     let size=std.os.SockLen { len:4 }
@@ -103,6 +125,7 @@ fn earlier(end:u64,active:u64)->u64 {
     if active!=0 && active<end { active } else { end }
 }
 fn transport_counterexample()->u64 {
+    if watch(NET,0).fd!= -1 || watch(NET,READ).fd!=NET { return 30004 }
     if poll_ms(0,std.u64.MAX)!=2147483647 || poll_ms(0,2147483648)!=2147483647 ||
        poll_ms(0,2147483647)!=2147483647 || poll_ms(std.u64.MAX-1,std.u64.MAX)!=1 ||
        poll_ms(std.u64.MAX,0)!=0 { return 30002 }
