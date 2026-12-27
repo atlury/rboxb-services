@@ -213,8 +213,11 @@ def pressure(kind,aux):
 
 with tempfile.TemporaryDirectory() as tmp:
     shim=Path(tmp)/'libasound.so.2'
+    # Match the PCM imports of a worker linked against the system ALSA library.
+    versions=Path(tmp)/'pcm.map'
+    versions.write_text("ALSA_0.9 { global: snd_pcm_*; };\n")
     sp.run(['gcc','-shared','-fPIC','-Wall','-Wextra','-Werror','-Wl,-soname,libasound.so.2',
-            here/'worker_fixture.c','-o',shim,'-ldl'],check=True)
+            '-Wl,--version-script='+str(versions),here/'worker_fixture.c','-o',shim,'-ldl'],check=True)
     startup()
     if '--audio' in sys.argv:
         audio_exe=root/'rbd-audio'
