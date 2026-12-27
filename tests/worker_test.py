@@ -248,6 +248,20 @@ def homa():
         for proc in p,q:finished(proc,0,b'HEJF')
     print('Simulated Homa mutual request and reply pressure, unrelated two-page RPC, page return and bound port checks passed')
 
+def inbound_quic(keys,mode):
+    left,right=net['udp']()
+    client,server=net['pins'](keys)
+    a,b=pair(socket.SOCK_STREAM)
+    c,d=pair(socket.SOCK_STREAM)
+    with a,c,worker('quic','client',[b,left,client],'normal') as p,worker('quic','server',[d,right,server],mode) as q:
+        a.sendall(b'one')
+        assert c.recv(3,socket.MSG_WAITALL)==b'one'
+        for s in (a,c):s.shutdown(socket.SHUT_WR)
+        for s in (a,c):assert s.recv(1)==b''
+        finished(p,0)
+        finished(q,0,b'J')
+    print(mode,'delivery across previous idle cutoff passed')
+
 def pressure(kind,aux):
     left,right=net['tcp' if kind=='iwarp' else 'udp']()
     a,b=pair(socket.SOCK_STREAM);c,d=pair(socket.SOCK_STREAM)
@@ -257,7 +271,7 @@ def pressure(kind,aux):
         for proc in p,q:
             rc=proc.wait(6)
             events=proc.stderr.read()
-            assert rc==0 and sorted(events)==sorted({'quic':b'D','rist':b'DRJ','iwarp':b'J'}[kind]),(rc,events)
+            assert rc==0 and sorted(events)==sorted({'quic':b'DJ','rist':b'DRJ','iwarp':b'J'}[kind]),(rc,events)
     print(kind,'data and control send pressure passed')
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -297,3 +311,4 @@ exec /usr/bin/clang "$@"
         pressure('rist',net['udp']())
         print('Homa, iWARP and RIST started at 14.95 s and retried after 15 s')
         pressure('quic',net['pins'](keys))
+        for mode in ('quic-rx','quic-ack'):inbound_quic(keys,mode)

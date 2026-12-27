@@ -40,7 +40,7 @@ fn incoming(mut f:Flow,p:[u8])->bool {
     if f.slots[i].len!=0 { return false }
     f.id=id
     if p.len==16 { f.terminal=n+1 }
-    for k:u64 in 16..p.len { f.slots[i].data[k]=p[k] }
+    let _=std.slice.copy_bytes(mut f.slots[i].data[16..p.len],p[16..])
     f.slots[i].len=p.len;f.slots[i].at=16
     if n>=f.next { f.next=n+1 }
     true
@@ -198,7 +198,10 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
         if t>=report_at {
             let n=report(mut rtcp,tx,rx)
             blocked= !datagram(AUX,rtcp[..n])?
-            if !blocked { report_at=t+INTERVAL;if n>=68 { nack_at=t+NACK } }
+            if !blocked {
+                report_at=t+INTERVAL
+                if n>=68 { nack_at=t+NACK;report_at=t+2*NACK }
+            }
         }
         if !blocked && !queued && tx.fin && tx.first==tx.next && rx.fin && finish==0 {
             // Both directions are complete. Start a fixed linger only once

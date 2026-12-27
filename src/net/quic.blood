@@ -5,7 +5,7 @@ namespace rb
 // interval. ACK-only packets can fall between attempts, so retain the
 // exact sent numbers for the current frame, never a contiguous range.
 @derive(Copy)
-struct Flight { level:u8=0,sent:[u64;10]=[0u64;10],count:u64=0,done:bool=false }
+struct Flight { level:u8=0,sent:[u64;10]=[0u64;10],count:u64=0,done:bool=false,until:u64=0 }
 fn acknowledges(f:Flight,level:u8,pn:u64)->bool {
     if level!=f.level { return false }
     for i:u64 in 0..f.count { if f.sent[i]==pn { return true } }
@@ -41,10 +41,18 @@ struct Channel {
     candidate:std.bytes.Bytes,offer:Route,
     hello:std.bytes.Bytes,auth:std.bytes.Bytes,
     validated:bool=false,credit:u64=0,confirmed:bool=false,deadline:u64,
-    timer:Timer=Timer {},flight:Flight=Flight {},delivery:u64=0,
+    timer:Timer=Timer {},flight:Flight=Flight {},delivery:u64=0,idle:u64=0,outbound:u64=0,
     received:[ReceiveSlot;8]=[ReceiveSlot {};8],outstanding:[Flight;8]=[Flight {};8],
     plain:std.bytes.Bytes=std.bytes.Bytes.with_capacity(1200),
     offset:u64=0,finished:bool=false,started:bool=false
+}
+// An idle cutoff only governs waiting for new work. Once a direction
+// has work, its own oldest outstanding deadline is never extended by
+// progress in the opposite direction. Handshake and linger stay fixed.
+fn progress(mut c:Channel,t:u64) {
+    if c.idle==0 { return }
+    c.idle=t+TIMEOUT
+    c.deadline=if c.outbound==0 { c.idle } else { c.outbound }
 }
 fn transmit(mut c:Channel,level:u8,frame:[u8],track:bool) needs { Io } fails { std.os.Errno } {
     let limited= !c.r.client && !c.validated
@@ -75,10 +83,23 @@ fn short_vi(mut data:[u8],at:u64,value:u64)->u64 {
     if len>1 { data[at]|=(if len==2 { 64u8 } else { 128u8 }) }
     at+len
 }
-fn ack(mut c:Channel,level:u8,pn:u64) needs { Io } fails { std.os.Errno } {
+fn ack_range(mut c:Channel,level:u8,lo:u64,hi:u64) needs { Io } fails { std.os.Errno } {
+    check(lo<=hi && hi-lo<8 && hi<LIMIT_PN)?
     let reply=[0u8;8];reply[0]=2
-    let end=short_vi(mut reply,1,pn)
+    let end=short_vi(mut reply,1,hi)
+    // Zero delay, zero additional ranges. The first range is inclusive.
+    reply[end+2]=(hi-lo).to_u8()
     transmit(mut c,level,reply[..end+3],false)?
+}
+fn ack(mut c:Channel,level:u8,pn:u64) needs { Io } fails { std.os.Errno } {
+    ack_range(mut c,level,pn,pn)?
+}
+fn acked(f:Flight,level:u8,hi:u64,span:u64)->bool {
+    if span>hi || span>=8 { return false }
+    if span==0 { return acknowledges(f,level,hi) }
+    if f.level!=level { return false }
+    for k:u64 in 0..f.count { if hi-span<=f.sent[k] && f.sent[k]<=hi { return true } }
+    false
 }
 fn padding(data:[u8])->bool { for b in data { if b!=0 { return false } };true }
 fn accept_crypto(mut stored:std.bytes.Bytes,at:u64,part:[u8]) fails { std.os.Errno } {
@@ -174,12 +195,24 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
     let pos=1u64
     if data[0]==2 {
         let got=var(data,mut pos)?
-        check(data.len>=pos+3 && padding(data[pos..]))?
-        if acknowledges(c.flight,level,got) { c.flight.done=true }
-        if level==APP {
+        check(var(data,mut pos)?==0 && var(data,mut pos)?==0)?
+        let span=var(data,mut pos)?
+        check(got<LIMIT_PN && span<=got && span<8 && (span==0 || level==APP) && padding(data[pos..]))?
+        if acked(c.flight,level,got,span) { c.flight.done=true }
+        if level==APP && c.outbound!=0 {
+            // Delivery may send a reply before pump next retires slots.
+            // Drop the deadline of a completed flight immediately.
+            let next=0u64;let changed=false
             for i:u64 in 0..8 {
-                if acknowledges(c.outstanding[i],level,got) { c.outstanding[i].done=true;break }
+                if c.outstanding[i].done || c.outstanding[i].count==0 { continue }
+                if acked(c.outstanding[i],level,got,span) {
+                    c.outstanding[i].done=true;changed=true
+                } else {
+                    let end=c.outstanding[i].until
+                    if next==0 || end<next { next=end }
+                }
             }
+            if changed { c.outbound=next;progress(mut c,now()?) }
         }
         return
     }
@@ -208,7 +241,9 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
             }
             check(free<8)?
             let _=std.slice.copy_bytes(mut c.received[free].data[..n],data[pos..])
-            let end=now()?+TIMEOUT
+            let accepted=now()?
+            let end=accepted+TIMEOUT
+            progress(mut c,accepted)
             c.received[free].offset=at;c.received[free].until=end
             c.received[free].len=n;c.received[free].accepted=0;c.received[free].reply=pn
             if c.delivery==0 { c.delivery=end }
@@ -218,7 +253,8 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
             if data[0]==15 {
                 check(c.delivery==0)?
                 c.finished=true;let _=Io.finish(LOCAL,1)?
-            }
+                progress(mut c,now()?)
+            } else if !c.started { progress(mut c,now()?) }
             c.started=true
         }
     } else { fail bad() }
@@ -278,23 +314,43 @@ fn incoming(mut c:Channel,mut buf:[u8]) needs { Io } fails { std.os.Errno } {
     c.validated=true
     process(mut c,level,pn,data)?
 }
+// Stream offset order need not be packet number order. Sort at most eight
+// actual completions and never acknowledge a gap or a partial LOCAL write.
+fn insert_reply(mut replies:[u64;8],n:u64,pn:u64) {
+    let j=n
+    while j>0 && replies[j-1]>pn { replies[j]=replies[j-1];j-=1 }
+    replies[j]=pn
+}
+fn run_end(replies:[u64;8],i:u64,n:u64)->u64 {
+    let j=i+1
+    while j<n && replies[j]==replies[j-1]+1 { j+=1 }
+    j
+}
 fn deliver(mut c:Channel) needs { Io } fails { std.os.Errno } {
+    let replies=[0u64;8];let count=0u64
     while c.delivery!=0 {
         let i=0u64
         while i<8 && (c.received[i].len==0 || c.received[i].offset!=c.offset) { i+=1 }
-        if i==8 { return }
+        if i==8 { break }
         let start=c.received[i].accepted;let len=c.received[i].len
         let n=send(LOCAL,c.received[i].data[start..len])?
         c.received[i].accepted+=n
-        if start+n<len { return }
-        let pn=c.received[i].reply
+        if start+n<len { break }
+        insert_reply(mut replies,count,c.received[i].reply);count+=1
         c.offset+=len;c.received[i].len=0;c.started=true;c.delivery=0
         for j:u64 in 0..8 {
             if c.received[j].len!=0 && (c.delivery==0 || c.received[j].until<c.delivery) {
                 c.delivery=c.received[j].until
             }
         }
-        ack(mut c,APP,pn)?
+    }
+    if count==0 { return }
+    progress(mut c,now()?)
+    let i=0u64
+    while i<count {
+        let end=run_end(replies,i,count)
+        ack_range(mut c,APP,replies[i],replies[end-1])?
+        i=end
     }
 }
 fn step(mut c:Channel,local:i16,until:u64) needs { Io } fails { std.os.Errno } {
@@ -459,7 +515,7 @@ fn pump(mut c:Channel) needs { Io } fails { std.os.Errno } {
     c.flight=Flight {}
     let slots=[SendSlot {};8]
     let head=0u64;let tail=0u64;let window=1u64;let closing=false
-    let idle=now()?+TIMEOUT
+    c.idle=now()?+TIMEOUT
     while !eof || head<tail || !c.finished {
         let t=now()?
         while head<tail && c.outstanding[head%8].done {
@@ -468,10 +524,11 @@ fn pump(mut c:Channel) needs { Io } fails { std.os.Errno } {
                 observed(mut c.timer,t-slots[i].start)
                 if window<8 { window+=1 }
             }
-            c.outstanding[i]=Flight {};head+=1;idle=t+TIMEOUT
+            c.outstanding[i]=Flight {};head+=1;c.idle=t+TIMEOUT
         }
         if eof && head==tail && c.finished { break }
-        c.deadline=if head<tail { slots[head%8].start+TIMEOUT } else { idle }
+        c.outbound=if head<tail { slots[head%8].start+TIMEOUT } else { 0u64 }
+        c.deadline=if c.outbound!=0 { c.outbound } else { c.idle }
         check(t<earlier(c.deadline,c.delivery))?
         let wake=c.deadline
         for k:u64 in head..tail {
@@ -483,7 +540,6 @@ fn pump(mut c:Channel) needs { Io } fails { std.os.Errno } {
             }
             wake=std.num.min(wake,slots[i].probe_at)
         }
-        let pos=c.offset;let done=c.finished
         let enabled= !eof && (!closing || head==tail) && tail-head<window && (c.r.client || c.started)
         if enabled {
             let n=if closing { 0i64 } else { receive(LOCAL,mut buf,false)? }
@@ -498,7 +554,10 @@ fn pump(mut c:Channel) needs { Io } fails { std.os.Errno } {
                 let b=short_vi(mut slots[i].frame,a,count)
                 let _=std.slice.copy_bytes(mut slots[i].frame[b..b+count],buf[..count])
                 slots[i].len=b+count;slots[i].start=t;slots[i].delay=probe(c.timer)
-                c.outstanding[i]=Flight {level:APP}
+                c.outstanding[i]=Flight {level:APP,until:t+TIMEOUT}
+                if head==tail {
+                    c.outbound=t+TIMEOUT;c.deadline=c.outbound;wake=c.deadline
+                }
                 send_slot(mut c,mut slots[i],i,t)?
                 tail+=1;sent+=count
                 if !eof && tail-head<window { continue }
@@ -506,8 +565,8 @@ fn pump(mut c:Channel) needs { Io } fails { std.os.Errno } {
             }
         }
         step(mut c,if enabled && tail-head<window && !eof && !closing { READ } else { 0i16 },wake)?
-        if c.offset!=pos || c.finished!=done { idle=now()?+TIMEOUT }
     }
+    c.idle=0;c.outbound=0
     let end=now()?+1400
     c.deadline=end+TIMEOUT
     while now()?<end { step(mut c,0,end)? }
@@ -596,6 +655,13 @@ fn counterexample()->u64 {
         observed(mut t,std.u64.MAX)
         if t.smooth!=7*x+15000 || t.variation!=x+30000 { return 1401 }
     }
+    let replies=[0u64;8]
+    for i:u64 in 0..8 { insert_reply(mut replies,i,17-i) }
+    if replies[0]!=10 || run_end(replies,0,8)!=8 { return 5710 }
+    replies[7]=19
+    if run_end(replies,0,8)!=7 || run_end(replies,7,8)!=8 { return 5711 }
+    let one=Flight {level:APP,count:1};one.sent[0]=10
+    if !acked(one,APP,17,7) || acked(one,APP,17,6) || acked(one,HS,17,7) || acked(one,APP,1,7) { return 5712 }
     // Four-octet packet number, authentication tag, largest offset,
     // length and frame type all fit the minimum QUIC datagram budget.
     for n:u64 in 0..(FIRST_CHUNK+1) {
@@ -607,7 +673,7 @@ fn counterexample()->u64 {
             first+46<=packet_size(FIRST,first) && packet_size(FIRST,first)==1200 &&
                 size==app+29 && size<=1200 && packet_size(HS,first)==first+45
         } catch { _=>false }
-        if !ok { return n+1 }
+        if !ok { return 6000+n }
     }
     0
 }

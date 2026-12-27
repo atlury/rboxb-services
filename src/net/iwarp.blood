@@ -70,7 +70,7 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
     negotiate(client)?
     let tx=[0u8;8216];let rx=[0u8;8216]
     let in_id=1u64;let out_id=1u64
-    let got=0u64;let need=2u64;let rd=0u64
+    let begin=0u64;let got=0u64;let need=2u64;let rd=0u64;let arrived=0u64
     let sent=0u64;let pending=0u64
     let eof=false;let done=false
     let idle=now()?+TIMEOUT
@@ -81,7 +81,10 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
         if rd>0 { a=a|WRITE }
         if pending>0 { b=b|WRITE }
         let end=earlier(earlier(idle,outbound),inbound)
-        wait(a,b,0,end)?
+        // Process complete buffered frames without waiting for another
+        // socket edge. Service the opposite direction on every iteration.
+        let ready=rd==0 && got-begin>=need
+        if !ready { wait(a,b,0,end)? }
         check(now()?<end)?
         if a&READ!=0 {
             let n=receive(LOCAL,mut tx[20..8212],false)?
@@ -100,32 +103,42 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
             if sent==pending { pending=0;outbound=0 }
         }
         if b&READ!=0 {
-            // A complete two-byte length permits one immediate payload read.
-            // A short read or EAGAIN returns to the bidirectional poll.
-            loop {
-                let n=receive(NET,mut rx[got..need],false)?
-                if n==0 { check(got==0)?;done=true;let _=Io.finish(LOCAL,1)?;idle=now()?+TIMEOUT }
-                if n<=0 { break }
-                if got==0 { inbound=now()?+TIMEOUT;idle=inbound }
-                got+=n.to_u64()
-                if got<need { break }
-                if need==2 {
-                    let len=get(rx,0,2)
-                    check(len>=18 && len<=18+PAYLOAD)?
-                    need=size(len-18);continue
+            if !ready {
+                // Reclaim the consumed prefix only when we need more input.
+                if begin!=0 {
+                    for i:u64 in 0..(got-begin) { rx[i]=rx[begin+i] }
+                    got-=begin;begin=0
                 }
-                check(valid(rx[..got],in_id))?
-                in_id+=1;rd=20;break
+                let n=receive(NET,mut rx[got..],false)?
+                if n==0 { check(got==0)?;done=true;let _=Io.finish(LOCAL,1)?;idle=now()?+TIMEOUT }
+                if n>0 {
+                    arrived=now()?+TIMEOUT
+                    if got==0 { inbound=arrived;idle=inbound }
+                    got+=n.to_u64()
+                }
+            }
+            if need==2 && got-begin>=2 {
+                let len=get(rx,begin,2)
+                check(len>=18 && len<=18+PAYLOAD)?
+                need=size(len-18)
+            }
+            if got-begin>=need {
+                check(valid(rx[begin..begin+need],in_id))?
+                in_id+=1;rd=begin+20
             }
         }
         if rd>0 {
-            let limit=2+get(rx,0,2)
+            let limit=begin+2+get(rx,begin,2)
             if rd<limit {
                 let n=send(LOCAL,rx[rd..limit])?
                 rd+=n
                 if n>0 { idle=now()?+TIMEOUT }
             }
-            if rd==limit { rd=0;got=0;need=2;inbound=0 }
+            if rd==limit {
+                begin+=need;rd=0;need=2
+                if begin==got { begin=0;got=0;inbound=0 }
+                else { inbound=arrived }
+            }
         }
     }
 }
@@ -142,6 +155,9 @@ fn counterexample()->u64 {
         let total=size(n)
         if total<24+n || total>27+n || total>8216 || total%4!=0 { return n+1 }
     }
+    let example=[0u8;52]
+    let _=frame(mut example[4..],24,1)
+    if checksum(example[..48])!=0x83992352 { return 8300 }
     let empty=[1u8;24]
     let _=frame(mut empty,0,1)
     if !valid(empty,1) { return 8250 }

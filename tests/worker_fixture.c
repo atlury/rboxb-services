@@ -28,7 +28,8 @@ static struct timespec drained;
 // First local input at 14.950 s, first retry at 15.050 s. Ordinary
 // monotonic time resumes on retry so shutdown timers still run.
 static int idle_phase;
-static int near_idle(void) { return test("homa") || test("rist") || test("iwarp"); }
+static int incoming_quic(void) { return test("quic-rx") || test("quic-ack"); }
+static int near_idle(void) { return incoming_quic() || test("homa") || test("rist") || test("iwarp") || test("quic"); }
 static struct timespec retry_time;
 static int wait_write[6];
 // A one-byte source grows between two observations. The second fstat must
@@ -62,11 +63,12 @@ int poll(struct pollfd *f,nfds_t n,int ms) {
         linger=2;mark('D');
     }
     if (rc>0 && idle_phase==2) {
-        assert(n==3 && f[1].fd==4 && (f[1].events&POLLOUT));
+        int i=test("quic-rx")?0:1;
+        assert(n==3 && f[i].fd==3+i && (f[i].events&POLLOUT));
         assert(real(clock_gettime)(CLOCK_MONOTONIC,&retry_time)==0);
         idle_phase=3;mark('J');
     }
-    if (rc>0 && n==3 && f[0].fd==3 && (f[0].revents&POLLIN) && near_idle() && !idle_phase)
+    if (rc>0 && n==3 && f[0].fd==3 && (f[0].revents&POLLIN) && near_idle() && !incoming_quic() && !idle_phase)
         idle_phase=1;
     if (rc>0 && !late && ((test("late-seat") && n==1 && (f[0].revents&POLLIN)) ||
                           (test("late-iwarp") && n==3 && (f[1].revents&POLLIN)))) {
@@ -85,6 +87,10 @@ ssize_t recv(int fd,void *p,size_t n,int flags) {
     if (test("half") && half==2) return again(EAGAIN);
     if (fd==3 && near_idle() && !idle_phase) return again(EAGAIN);
     ssize_t rc=real(recv)(fd,p,n,flags);
+    // Only the three-byte stream data packet exceeds 34 bytes with a
+    // short header. Advance after receiving it, before accepting its bytes.
+    if (incoming_quic() && !idle_phase && fd==4 && rc>34 && !(((unsigned char *)p)[0]&128))
+        idle_phase=1;
     if (test("half") && !rc && half==1) { half=2;mark('H'); }
     if (test("linger") && fd==5 && rc==52 && ((unsigned char *)p)[51]==1) credited=1;
     if (test("revoke") && fd==4 && rc>0 && (size_t)rc==n) {
@@ -109,9 +115,13 @@ ssize_t send(int fd,const void *p,size_t n,int flags) {
         if (credited) { linger=1;mark('B'); }
         return again(EAGAIN);
     }
+    if (test("quic-rx") && fd==3 && idle_phase==1) {
+        assert(n==3);idle_phase=2;
+        return real(send)(fd,p,1,flags);
+    }
     if (fd==4 && idle_phase==1) {
         idle_phase=2;
-        if (test("iwarp")) return again(EAGAIN);
+        if (test("iwarp") || test("quic") || test("quic-ack")) return again(EAGAIN);
     }
     if ((fd==4 || fd==5) && (test("rist") || test("quic"))) {
         static unsigned char first[2][1200];

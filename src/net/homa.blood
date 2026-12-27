@@ -174,7 +174,7 @@ test "page fragments cannot span the end of the Homa receive region" {
 fn counterexample()->u64 {
     if page_ok(REGION,8) || page_ok(0,MAX_RPC+1) || TX<104 || TX+MAX_RPC>MAP_SIZE-REGION { return 1 }
     for i:u64 in 1..1025 {
-        if page_ok(REGION-i,8)!=(i>=8) || page_ok(PAGE-i,8)!=(i>=8) { return i }
+        if page_ok(REGION-i,8)!=(i>=8) || page_ok(PAGE-i,8)!=(i>=8) { return 10+i }
     }
     for i:u64 in 0..REGION/PAGE {
         let end=(i+1)*PAGE
