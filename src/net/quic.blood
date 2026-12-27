@@ -73,7 +73,7 @@ const FIRST_CHUNK:u64=1149
 // A provisional route can acknowledge the first fragment without
 // binding the connection to it. Commit only a complete canonical hello.
 fn offer(mut c:Channel,src:u64,dst:u64,data:[u8]) fails { std.os.Errno } {
-    check(data[0]==6)?
+    check(data.len>0 && data[0]==6)?
     let pos=1u64
     let at=var(data,mut pos)?;let n=var(data,mut pos)?
     check(n>0 && n<=data.len-pos && padding(data[pos+n..]))?
@@ -92,7 +92,9 @@ fn offer(mut c:Channel,src:u64,dst:u64,data:[u8]) fails { std.os.Errno } {
               (dst==c.offer.original || dst==route.sid))?
         // ACK an identical retry without replacing the acknowledged prefix.
         if at==0 { check(std.bytes.eq(part,c.candidate.view_of()))?;return }
-        check(at==c.candidate.len())?
+        // The sender has exactly one remaining segment. Keep the first
+        // intact until the whole declared remainder is available.
+        check(at==c.candidate.len() && at+n==4+get(c.candidate.view_of(),1,3))?
         route=c.offer
         trial.push_bytes(c.candidate.view_of())
     } else {
@@ -134,6 +136,13 @@ test "an acknowledged hello prefix survives retries until its own continuation" 
         try {
             frame.push_byte(6);vi(mut frame,at)?;vi(mut frame,n)?
             frame.push_bytes(tr.view_of()[at..at+n])
+            if at!=0 {
+                let partial=std.bytes.Bytes.new()
+                partial.push_byte(6);vi(mut partial,at)?;vi(mut partial,n-1)?
+                partial.push_bytes(tr.view_of()[at..tr.len()-1])
+                let refused=try { offer(mut c,1,2,partial.view_of())?;false } catch { _=>true }
+                assert refused && c.candidate.len()==at
+            }
             offer(mut c,1,2,frame.view_of())?
             if at==0 {
                 offer(mut c,1,2,frame.view_of())?
