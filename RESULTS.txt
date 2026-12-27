@@ -1,0 +1,53 @@
+Linux service builds | 2026-12-27
+
+Worker sources       4e57e0770279364cb32dc4a32a84d19a51863b9e
+Test fixture         ab908bc6c3afeb23f817455e5377dd7e18646dc2
+Blood dev            11902ea066cac203fd4bf16db17514f1760ec324
+Host compiler SHA-256 390530da6033ccaad966ceba7b4e91098318f642119475248f27b21fdd25656f
+x86-64 linker image   sha256:cc082a4f361a2860c78b194f7fa186546e3d09e1988b8711f970425793a1c4ed
+ARM64 builder image   sha256:5dc4459b533639bcb5f97cba2645870d6dfb7a92c2ab5bf192d0e4c07e65ad49
+
+Both builds used the pinned Apple silicon compiler. The x86-64 build
+used build.py and the Linux guest linker. The ARM64 build used the
+desktop cross-build adapter. The fixture change only schedules the
+second EOF after the next poll in the iWARP test.
+
+Linux x86-64
+Worker            Bytes   SHA-256
+rbd-audio        100624   f0c99ea78d4af5abc576fa82c1678ea4f62517872841586544df350be508b2cf
+rbd-homa         100624   47c8f9b14a2d0e300c1d1c3b92195c674472fc372ad87f546ee1a0dbda70a9dd
+rbd-iwarp        100696   ffff8fdd7c952ba645f6758ba558c6ef8df2519b95e6649e0eaf731b146f9bec
+rbd-quic         264464   939dfe3b7c2aebbc64f0cd7c2770ee53b0c76dad2d62609868a121b5d6c0a4c6
+rbd-rist         100624   571a29a801183071f7733410c94ba887dfb05a5a8f0487b17d6f2da31d4479fc
+rbd-seat         129368   7ff770c61be31b67749db232f12027b707da5f3e12e46f221c2baf0e9ea7ffdc
+rbd-services     354648   21f18a1ec5dbc8d6205f35030f12a4217d61690749892b51fe3939d7108f75fe
+rbd-time         125200   cf8715e9906a4e4e2e95c8c01da8a7f64abe1f81b3d1c65a1e49e66eb9ff7f68
+
+Linux ARM64
+Worker            Bytes   SHA-256
+rbd-audio        120856   3d1de00e8101c326c23faf274a5fafe5a21fe1fab4b67488b19906c5fec3fb5b
+rbd-homa         120856   4a77d5de1105e91a2910360401e10b7ce7c4d65acbb49cb71b5eb55b1ba4cf09
+rbd-iwarp        120936   45bd581ee42e3b7e5d914708a63906d77518be1fc994ec256b175325f4a1ae8a
+rbd-quic         370712   f7ee134bbaa4d3f1ad76509a4b06ddd5ae9fc6a0c87147e7bbe2edd7259617f0
+rbd-rist         120856   1cbe6b920b1da536e1160fba7eb61e4d9991f5cdaf95c8b49bd8ccc346ba028e
+rbd-seat         157800   ca3cb5e5f998c9b53a94cf3d1cb3dc26140c06e1fa67005bf3cb3a99245b96a9
+rbd-services     444520   fc180cfe753570a83819cc0b4dac75a34220ebfc582f209ad359fc9e2cd907b7
+rbd-time         178200   c1363193f41cca52be94405dd024d74983d9a860c398fe695fb561e3c121be10
+
+Checks on these builds
+
+The eight package test suites passed for both targets. ARM64 startup
+and ELF checks ran for every worker. The x86-64 binaries passed ELF
+and dependency checks. Only rbd-audio links to libasound.so.2.
+
+The x86-64 worker tests used private sockets and disposable files.
+Storage repair, archive transfers, file sealing, clock queries and
+a signed package upgrade, audit and rollback passed. Both directions
+of the iWARP half-close test crossed the old idle deadline. RIST
+retained its final report intervals under backpressure. QUIC loss
+recovery and signed time sampling passed.
+
+The harness simulated Homa, PCM underruns, suspend and clock changes.
+A separate ARM64 QEMU boot played six pictures and 28,800 PCM frames
+through rbd-audio using the ALSA null device. Physical audio, real
+suspend and a live Homa kernel remain outside this run.
