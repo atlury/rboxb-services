@@ -38,7 +38,7 @@ The archive worker also accepts **sealpack** and **openpack** with the private f
 
 ### Rebuild the Linux compiler
 
-The Linux x86-64 compiler is cross-built with the macOS arm64 development compiler. In the sibling [rboxb checkout](https://github.com/atlury/rboxb/tree/e78895f4be7bbc14fa1f788b726e0ad4e5de4742), run `./verify.sh` to bootstrap and verify the host toolchain. Use an isolated, unprivileged Linux linker container with the image pinned in [linux/verify.py](https://github.com/atlury/rboxb/blob/e78895f4be7bbc14fa1f788b726e0ad4e5de4742/linux/verify.py). Set `RBOX_GUEST` to its ID. The linker needs writable scratch space in `/tmp`. In a private empty directory on the host, set `CLI` to the absolute rboxb checkout path and run the following.
+The Linux x86-64 compiler is cross-built with the macOS arm64 development compiler. In the sibling [rboxb checkout](https://github.com/atlury/rboxb/tree/8cc21ab380ca89975f23a5aca1f500889ab2210f), run `./verify.sh` to bootstrap and verify the host toolchain. Use an isolated, unprivileged Linux linker container with the image pinned in [linux/verify.py](https://github.com/atlury/rboxb/blob/8cc21ab380ca89975f23a5aca1f500889ab2210f/linux/verify.py). Set `RBOX_GUEST` to its ID. The linker needs writable scratch space in `/tmp`. In a private empty directory on the host, set `CLI` to the absolute rboxb checkout path and run the following.
 
     set -eu
     export CLI RBOX_GUEST BLOOD_JOBS=6 SOURCE_DATE_EPOCH=0

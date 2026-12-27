@@ -234,6 +234,10 @@ int setsockopt(int fd,int level,int key,const void *val,socklen_t len) {
     mark('H');return 0;
 }
 ssize_t sendmsg(int fd,const struct msghdr *m,int flags) {
+    if (fd==3 && test("homa")) {
+        assert(m->msg_iovlen==1 && !m->msg_name && !m->msg_control && (flags&MSG_DONTWAIT));
+        return send(fd,m->msg_iov[0].iov_base,m->msg_iov[0].iov_len,flags);
+    }
     assert(test("homa") && fd==4 && m->msg_iovlen==1 && flags&MSG_DONTWAIT);
     if (!ready) { assert(idle_phase==1);idle_phase=2;mark('E');return again(EAGAIN); }
     const struct tx *a=m->msg_control;
@@ -248,6 +252,10 @@ ssize_t sendmsg(int fd,const struct msghdr *m,int flags) {
     return n;
 }
 ssize_t recvmsg(int fd,struct msghdr *m,int flags) {
+    if (fd==3 && test("homa")) {
+        assert(m->msg_iovlen==1 && !m->msg_name && !m->msg_control && (flags&MSG_DONTWAIT));
+        return recv(fd,m->msg_iov[0].iov_base,m->msg_iov[0].iov_len,flags);
+    }
     assert(test("homa") && fd==4 && flags&MSG_DONTWAIT);
     struct rx *a=m->msg_control;
     assert(m->msg_controllen==sizeof(*a) && a->count==(unsigned)returned && !a->id && !a->cookie);

@@ -31,24 +31,32 @@ fn page_ok(off:u64,n:u64)->bool {
     off<REGION && n>=8 && n<=MAX_RPC && n<=REGION-off && n<=PAGE-off%PAGE
 }
 fn load(mut dst:[u8],addr:u64) needs { Homa } { let _=Homa.copy_in(mut dst,addr,dst.len) }
+// One iovec outside both the Homa control block and the reply bytes.
+// Use the same C declarations for local and network message I/O.
+fn local_vector(s:u64,addr:u64,len:u64)->Message needs { Homa } {
+    let v=[0u8;16]
+    little(mut v,0,8,addr);little(mut v,8,8,len)
+    let _=Homa.copy_out(s+144,v)
+    Message { name:0,namelen:0,vec:s+144,count:1,control:0,len:0 }
+}
 // Return zero only for a transient error. The event loop retains the
 // payload while servicing the reverse direction and recycling pages.
-fn rpc(base:u64,peer:[u8],payload:[u8],id:u64,cookie:u64)->u64 needs { Homa } fails { std.os.Errno } {
-    check(payload.len>=8 && payload.len<=MAX_RPC)?
+fn rpc(base:u64,peer:[u8],len:u64,id:u64,cookie:u64)->u64 needs { Homa } fails { std.os.Errno } {
+    check(len>=8 && len<=MAX_RPC)?
     let s=base+REGION
     // sockaddr_in, iovec, homa_sendmsg_args, id_out. Each lies outside
     // the registered receive area and persists across the synchronous call.
     let b=[0u8;72]
     for i:u64 in 0..16 { b[i]=peer[i] }
-    little(mut b,16,8,s+TX);little(mut b,24,8,payload.len)
+    little(mut b,16,8,if id==0 { s+TX } else { s+128 });little(mut b,24,8,len)
     little(mut b,32,8,id);little(mut b,40,8,cookie)
     if id==0 { little(mut b,48,8,s+64) }
-    let _=Homa.copy_out(s,b);let _=Homa.copy_out(s+TX,payload)
+    let _=Homa.copy_out(s,b)
     let m=Message { name:s,vec:s+16,count:1,control:s+32,len:32 }
     let n=try { Homa.request(NET,m,DONTWAIT|NOSIGNAL)? } catch {
         std.os.Errno { code }=>{ if retry(code) { return 0 };fail std.os.Errno { code } },
     }
-    check(n==payload.len.to_i64())?
+    check(n==len.to_i64())?
     if id!=0 { return id }
     load(mut b[..8],s+64)
     let out=std.bytes.load_u64_le(b,0)
@@ -56,7 +64,7 @@ fn rpc(base:u64,peer:[u8],payload:[u8],id:u64,cookie:u64)->u64 needs { Homa } fa
     out
 }
 fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
-    let tx=[0u8;16384];let rx=[0u8;16384];let ack=[0u8;8]
+    let tx=[0u8;8];let rx=[0u8;16384];let ack=[0u8;8]
     let args=[0u8;104]
     let s=base+REGION
     let seq=0u64;let expected=1u64
@@ -66,27 +74,32 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
     let idle=now()?+TIMEOUT;let outbound=0u64;let inbound=0u64
     while !eof || !done || queued!=0 || pending!=0 || reply!=0 {
         let end=earlier(earlier(idle,outbound),inbound)
-        let local=if pending==0 && queued==0 && !eof { READ } else { 0i16 }
+        // Stage the next request while the preceding RPC awaits its reply.
+        let local=if queued==0 && !eof { READ } else { 0i16 }
         if at<size { local=local|WRITE }
-        let net=if queued!=0 || (reply!=0 && at==size) { READ|WRITE } else { READ }
+        let net=if (queued!=0 && pending==0) || (reply!=0 && at==size) { READ|WRITE } else { READ }
         wait(local,net,0,end)?
         let t=now()?
         check(t<end)?
         if local&READ!=0 {
-            let n=receive(LOCAL,mut tx[8..],false)?
+            let read=local_vector(s,s+TX+8,MAX_RPC-8)
+            let n=try { Homa.result(LOCAL,mut read,DONTWAIT)? } catch {
+                std.os.Errno {code}=>if retry(code) { -1i64 } else { fail std.os.Errno {code} },
+            }
             if n>=0 {
-                seq+=1;check(seq<=4294967295)?
-                put(mut tx,0,seq,8);eof=n==0
-                queued=8+n.to_u64();outbound=t+TIMEOUT;idle=outbound
+                check(seq<4294967295)?
+                put(mut tx,0,seq+1,8);let _=Homa.copy_out(s+TX,tx);eof=n==0
+                queued=8+n.to_u64();idle=t+TIMEOUT
+                if pending==0 { outbound=idle }
             }
         }
         if at<size { at+=send(LOCAL,rx[at..size])? }
-        if reply!=0 && at==size && rpc(base,peer,rx[..8],reply,0)?!=0 {
+        if reply!=0 && at==size && rpc(base,peer,8,reply,0)?!=0 {
             reply=0;inbound=0;idle=t+TIMEOUT
         }
-        if queued!=0 {
-            pending=rpc(base,peer,tx[..queued],0,seq)?
-            if pending!=0 { queued=0 }
+        if queued!=0 && pending==0 {
+            pending=rpc(base,peer,queued,0,seq+1)?
+            if pending!=0 { seq+=1;queued=0 }
         }
         // Return every preceding receive page exactly once, including on EAGAIN.
         let _=Homa.copy_out(s,args)
@@ -111,14 +124,27 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
             check(id!=0 && id==pending && cookie==seq && n==8)?
             load(mut ack,base+off)
             check(get(ack,0,8)==seq)?
-            pending=0;outbound=0
+            pending=0;idle=t+TIMEOUT;outbound=if queued!=0 { idle } else { 0u64 }
         } else {
             check(!done && reply==0 && cookie==0)?
             size=n.to_u64();at=8;reply=id;inbound=t+TIMEOUT
-            load(mut rx[..size],base+off)
-            check(get(rx,0,8)==expected)?
+            load(mut ack,base+off)
+            check(get(ack,0,8)==expected)?
             expected+=1
+            let _=Homa.copy_out(s+128,ack)
             if n==8 { done=true;let _=Io.finish(LOCAL,1)? }
+            else {
+                // The receive page is valid until the next recvmsg. Only
+                // retain bytes that could not be delivered synchronously.
+                let write=local_vector(s,base+off+8,size-8)
+                let wrote=try { Homa.request(LOCAL,write,DONTWAIT|NOSIGNAL)? } catch {
+                    std.os.Errno {code}=>if retry(code) { 0i64 } else { fail std.os.Errno {code} },
+                }
+                check(wrote>=0 && wrote.to_u64()<=size-8)?
+                at+=wrote.to_u64()
+                if at<size { load(mut rx[at..size],base+off+at) }
+            }
+            if at==size && rpc(base,peer,8,reply,0)?!=0 { reply=0;inbound=0 }
         }
         idle=t+TIMEOUT
     }

@@ -1,9 +1,10 @@
 namespace rb
 // Single connected tuple, three separate packet number spaces. One
-// outstanding segment in each direction bounds memory and congestion.
+// stream with up to eight outstanding application segments per direction.
 // Ten attempts cover 15 seconds even at the minimum 20 ms probe
 // interval. ACK-only packets can fall between attempts, so retain the
 // exact sent numbers for the current frame, never a contiguous range.
+@derive(Copy)
 struct Flight { level:u8=0,sent:[u64;10]=[0u64;10],count:u64=0,done:bool=false }
 fn acknowledges(f:Flight,level:u8,pn:u64)->bool {
     if level!=f.level { return false }
@@ -26,6 +27,14 @@ fn fresh(mut w:Received,n:u64)->bool {
     w.seen|=bit
     true
 }
+@derive(Copy)
+struct ReceiveSlot {
+    data:[u8;1100]=[0u8;1100],offset:u64=0,len:u64=0,accepted:u64=0,reply:u64=0,until:u64=0
+}
+@derive(Copy)
+struct SendSlot {
+    frame:[u8;1110]=[0u8;1110],len:u64=0,start:u64=0,probe_at:u64=0,delay:u64=0
+}
 struct Channel {
     handshake_rx:Received=Received {},data_rx:Received=Received {},
     r:Route,first:Epoch=Epoch {},hs:Epoch=Epoch {},app:Epoch=Epoch {},
@@ -33,7 +42,8 @@ struct Channel {
     hello:std.bytes.Bytes,auth:std.bytes.Bytes,
     validated:bool=false,credit:u64=0,confirmed:bool=false,deadline:u64,
     timer:Timer=Timer {},flight:Flight=Flight {},delivery:u64=0,
-    pending:[u8;1100]=[0u8;1100],used:u64=0,accepted:u64=0,reply:u64=0,
+    received:[ReceiveSlot;8]=[ReceiveSlot {};8],outstanding:[Flight;8]=[Flight {};8],
+    plain:std.bytes.Bytes=std.bytes.Bytes.with_capacity(1200),
     offset:u64=0,finished:bool=false,started:bool=false
 }
 fn transmit(mut c:Channel,level:u8,frame:[u8],track:bool) needs { Io } fails { std.os.Errno } {
@@ -58,10 +68,17 @@ fn transmit(mut c:Channel,level:u8,frame:[u8],track:bool) needs { Io } fails { s
         c.flight.sent[c.flight.count]=next-1;c.flight.count+=1
     }
 }
+// Stream offsets, lengths and packet numbers in this profile all fit 30 bits.
+fn short_vi(mut data:[u8],at:u64,value:u64)->u64 {
+    let len=if value<64 { 1u64 } else if value<16384 { 2u64 } else { 4u64 }
+    put(mut data,at,value,len)
+    if len>1 { data[at]|=(if len==2 { 64u8 } else { 128u8 }) }
+    at+len
+}
 fn ack(mut c:Channel,level:u8,pn:u64) needs { Io } fails { std.os.Errno } {
-    let reply=std.bytes.Bytes.new()
-    reply.push_byte(2);vi(mut reply,pn)?;reply.push_bytes(b"\0\0\0")
-    transmit(mut c,level,reply.view_of(),false)?
+    let reply=[0u8;8];reply[0]=2
+    let end=short_vi(mut reply,1,pn)
+    transmit(mut c,level,reply[..end+3],false)?
 }
 fn padding(data:[u8])->bool { for b in data { if b!=0 { return false } };true }
 fn accept_crypto(mut stored:std.bytes.Bytes,at:u64,part:[u8]) fails { std.os.Errno } {
@@ -159,6 +176,11 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
         let got=var(data,mut pos)?
         check(data.len>=pos+3 && padding(data[pos..]))?
         if acknowledges(c.flight,level,got) { c.flight.done=true }
+        if level==APP {
+            for i:u64 in 0..8 {
+                if acknowledges(c.outstanding[i],level,got) { c.outstanding[i].done=true;break }
+            }
+        }
         return
     }
     if data[0]==6 && level==HS {
@@ -170,25 +192,35 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
     else if (data[0]==14 || data[0]==15) && level==APP {
         check(c.confirmed && var(data,mut pos)?==0)?
         let at=var(data,mut pos)?;let n=var(data,mut pos)?
-        check(n==data.len-pos && at+n<=268435456 && at<=c.offset)?
-        if at==c.offset && !c.finished {
-            if n>0 {
-                check(n<=1100 && data[0]==14)?
-                if c.used==0 {
-                    for i:u64 in 0..n { c.pending[i]=data[pos+i] }
-                    c.used=n;c.delivery=now()?+TIMEOUT
-                } else { check(std.bytes.eq(c.pending[..c.used],data[pos..]))? }
-                c.reply=pn
-                return
+        check(n==data.len-pos && at+n<=268435456)?
+        if at<c.offset || c.finished { check(at+n<=c.offset)? }
+        else if n>0 {
+            check(n<=1100 && data[0]==14 && at-c.offset<8*1100)?
+            let free=8u64
+            for i:u64 in 0..8 {
+                if c.received[i].len==0 { free=i;continue }
+                let other=c.received[i].offset
+                if at==other {
+                    check(std.bytes.eq(c.received[i].data[..c.received[i].len],data[pos..]))?
+                    c.received[i].reply=pn;return
+                }
+                check(at+n<=other || other+c.received[i].len<=at)?
             }
-            // An empty opener can be retried while offset zero is draining.
-            // Only FIN needs the preceding bytes delivered first.
+            check(free<8)?
+            let _=std.slice.copy_bytes(mut c.received[free].data[..n],data[pos..])
+            let end=now()?+TIMEOUT
+            c.received[free].offset=at;c.received[free].until=end
+            c.received[free].len=n;c.received[free].accepted=0;c.received[free].reply=pn
+            if c.delivery==0 { c.delivery=end }
+            return
+        } else {
+            check(at==c.offset)?
             if data[0]==15 {
-                check(c.used==0)?
+                check(c.delivery==0)?
                 c.finished=true;let _=Io.finish(LOCAL,1)?
             }
             c.started=true
-        } else { check(at+n<=c.offset)? }
+        }
     } else { fail bad() }
     ack(mut c,level,pn)?
 }
@@ -214,15 +246,20 @@ fn incoming(mut c:Channel,mut buf:[u8]) needs { Io } fails { std.os.Errno } {
         put(mut id,0,if dst==c.r.sid && src==c.offer.cid { c.offer.original } else { dst },8)
         initial(mut c.first.rx,id,true)?
     } else if (level!=APP && c.r.cid!=src) || (dst!=c.r.sid && !(level==FIRST && dst==c.r.original)) { return }
-    let body=std.bytes.Bytes.new()
+    c.plain.clear()
     let pn=try {
-        if level==FIRST { unseal(c.first.rx,level,mut buf,mut body)? }
-        else if level==HS { unseal(c.hs.rx,level,mut buf,mut body)? }
-        else { unseal(c.app.rx,level,mut buf,mut body)? }
+        if level==FIRST { unseal(c.first.rx,level,mut buf,mut c.plain)? }
+        else if level==HS { unseal(c.hs.rx,level,mut buf,mut c.plain)? }
+        else { unseal(c.app.rx,level,mut buf,mut c.plain)? }
     } catch { _=>return }
-    if body.len()==0 { return }
+    let size=c.plain.len()
+    if size==0 { return }
+    // Borrow the reusable buffer independently while process mutates c.
+    let clear=std.bytes.Bytes.new()
+    std.mem.swap(mut clear,mut c.plain)
+    defer std.mem.swap(mut clear,mut c.plain)
+    let data=clear.view_of()
     if level==FIRST {
-        let data=body.view_of()
         if data[0]==2 {
             // Initial ACKs may retire only a sent packet. They never bind a route.
             try { process(mut c,level,pn,data)? } catch { _=>return }
@@ -239,25 +276,43 @@ fn incoming(mut c:Channel,mut buf:[u8]) needs { Io } fails { std.os.Errno } {
         if !fresh(mut c.handshake_rx,pn) { return }
     } else if !fresh(mut c.data_rx,pn) { return }
     c.validated=true
-    process(mut c,level,pn,body.view_of())?
+    process(mut c,level,pn,data)?
+}
+fn deliver(mut c:Channel) needs { Io } fails { std.os.Errno } {
+    while c.delivery!=0 {
+        let i=0u64
+        while i<8 && (c.received[i].len==0 || c.received[i].offset!=c.offset) { i+=1 }
+        if i==8 { return }
+        let start=c.received[i].accepted;let len=c.received[i].len
+        let n=send(LOCAL,c.received[i].data[start..len])?
+        c.received[i].accepted+=n
+        if start+n<len { return }
+        let pn=c.received[i].reply
+        c.offset+=len;c.received[i].len=0;c.started=true;c.delivery=0
+        for j:u64 in 0..8 {
+            if c.received[j].len!=0 && (c.delivery==0 || c.received[j].until<c.delivery) {
+                c.delivery=c.received[j].until
+            }
+        }
+        ack(mut c,APP,pn)?
+    }
 }
 fn step(mut c:Channel,local:i16,until:u64) needs { Io } fails { std.os.Errno } {
-    // A blocked local write has its own budget, independent of progress
-    // in the other direction and of duplicate packets.
     let limit=earlier(c.deadline,c.delivery)
-    wait(if c.used==0 { local } else { local|WRITE },READ,0,std.num.min(until,limit))?
-    check(now()?<limit)?
-    if c.used>0 {
-        let n=send(LOCAL,c.pending[c.accepted..c.used])?
-        c.accepted+=n
-        if c.accepted==c.used {
-            c.offset+=c.used;c.used=0;c.accepted=0;c.delivery=0;c.started=true
-            ack(mut c,APP,c.reply)?
-        }
+    let events=local
+    for i:u64 in 0..8 {
+        if c.received[i].len!=0 && c.received[i].offset==c.offset { events|=WRITE;break }
     }
+    wait(events,READ,0,std.num.min(until,limit))?
+    check(now()?<limit)?
     let buf=[0u8;1200]
-    let n=receive(NET,mut buf,true)?
-    if n>0 { incoming(mut c,mut buf[..n.to_u64()])? }
+    for k:u64 in 0..8 {
+        let n=receive(NET,mut buf,true)?
+        if n<=0 { break }
+        incoming(mut c,mut buf[..n.to_u64()])?
+        if !c.confirmed || c.flight.count!=0 { break }
+    }
+    deliver(mut c)?
 }
 // RFC 9002 sections 5 and 6. Our peer ACKs immediately. Retain a 20 ms
 // scheduler floor and the session deadline. Only sample protected ACKs.
@@ -387,33 +442,74 @@ fn exchange(mut c:Channel,local:DsaKeyPair,pin:[u8;1952]) needs { KeyOS,Io } fai
     }
     retire(mut c.first);retire(mut c.hs)
 }
+// Slide only over the contiguous acknowledged prefix. Each slot owns a
+// bounded history of packet numbers and a fixed progress deadline.
+fn send_slot(mut c:Channel,mut slot:SendSlot,i:u64,t:u64) needs { Io } fails { std.os.Errno } {
+    let k=c.outstanding[i].count
+    check(k<10 && t<slot.start+TIMEOUT)?
+    transmit(mut c,APP,slot.frame[..slot.len],false)?
+    c.outstanding[i].sent[k]=c.app.tx.number-1
+    c.outstanding[i].count=k+1
+    slot.probe_at=t+slot.delay;slot.delay=backoff(slot.delay)
+}
 fn pump(mut c:Channel) needs { Io } fails { std.os.Errno } {
     let sent=0u64;let eof=false;let buf=[0u8;1100]
     c.deadline=now()?+TIMEOUT
-    // Open client stream zero even for a server-first application.
     if c.r.client { reliable(mut c,APP,b"\x0e\0\0\0")? }
-    while !eof || !c.finished {
+    c.flight=Flight {}
+    let slots=[SendSlot {};8]
+    let head=0u64;let tail=0u64;let window=1u64;let closing=false
+    let idle=now()?+TIMEOUT
+    while !eof || head<tail || !c.finished {
+        let t=now()?
+        while head<tail && c.outstanding[head%8].done {
+            let i=head%8
+            if c.outstanding[i].count==1 {
+                observed(mut c.timer,t-slots[i].start)
+                if window<8 { window+=1 }
+            }
+            c.outstanding[i]=Flight {};head+=1;idle=t+TIMEOUT
+        }
+        if eof && head==tail && c.finished { break }
+        c.deadline=if head<tail { slots[head%8].start+TIMEOUT } else { idle }
+        check(t<earlier(c.deadline,c.delivery))?
+        let wake=c.deadline
+        for k:u64 in head..tail {
+            let i=k%8
+            if c.outstanding[i].done { continue }
+            if slots[i].probe_at<=t {
+                window=1
+                send_slot(mut c,mut slots[i],i,t)?
+            }
+            wake=std.num.min(wake,slots[i].probe_at)
+        }
         let pos=c.offset;let done=c.finished
-        let enabled=(!eof && (c.r.client || c.started))
-        step(mut c,if enabled { READ } else { 0i16 },c.deadline)?
-        if c.delivery!=0 { c.deadline=c.delivery }
-        else if c.offset!=pos || c.finished!=done { c.deadline=now()?+TIMEOUT }
+        let enabled= !eof && (!closing || head==tail) && tail-head<window && (c.r.client || c.started)
         if enabled {
-            let n=receive(LOCAL,mut buf,false)?
-            if n>=0 {
-                eof=n==0
-                let frame=std.bytes.Bytes.new()
-                frame.push_byte(if eof { 15u8 } else { 14u8 });frame.push_byte(0)
-                vi(mut frame,sent)?;vi(mut frame,n.to_u64())?
-                frame.push_bytes(buf[..n.to_u64()])
-                sent+=n.to_u64();check(sent<=268435456)?
-                c.deadline=now()?+TIMEOUT
-                reliable(mut c,APP,frame.view_of())?
-                c.deadline=now()?+TIMEOUT
+            let n=if closing { 0i64 } else { receive(LOCAL,mut buf,false)? }
+            // Remember local EOF until every preceding byte has been acknowledged.
+            if n==0 { closing=true }
+            if n>0 || (closing && head==tail) {
+                let i=tail%8;let count=n.to_u64()
+                check(sent+count<=268435456)?
+                eof=count==0
+                slots[i].frame[0]=if eof { 15u8 } else { 14u8 }
+                let a=short_vi(mut slots[i].frame,2,sent)
+                let b=short_vi(mut slots[i].frame,a,count)
+                let _=std.slice.copy_bytes(mut slots[i].frame[b..b+count],buf[..count])
+                slots[i].len=b+count;slots[i].start=t;slots[i].delay=probe(c.timer)
+                c.outstanding[i]=Flight {level:APP}
+                send_slot(mut c,mut slots[i],i,t)?
+                tail+=1;sent+=count
+                if !eof && tail-head<window { continue }
+                wake=std.num.min(wake,slots[i].probe_at)
             }
         }
+        step(mut c,if enabled && tail-head<window && !eof && !closing { READ } else { 0i16 },wake)?
+        if c.offset!=pos || c.finished!=done { idle=now()?+TIMEOUT }
     }
     let end=now()?+1400
+    c.deadline=end+TIMEOUT
     while now()?<end { step(mut c,0,end)? }
 }
 fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {

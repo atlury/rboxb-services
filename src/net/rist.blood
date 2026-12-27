@@ -7,12 +7,12 @@ const MTU:u64=1200
 const INTERVAL:u64=80
 const NACK:u64=16
 @derive(Copy)
-struct Slot { data:[u8;1200]=[0u8;1200],len:u64=0,at:u64=16,retry:bool=false }
+struct Slot { data:[u8;1200]=[0u8;1200],len:u64=0,at:u64=16 }
 struct Flow {
     // On receive, terminal is one past the queued FIN. fin becomes true
     // only after all preceding gaps close and the FIN reaches fd 3.
     id:u64=0,first:u64=0,next:u64=0,terminal:u64=0,fin:bool=false,
-    slots:[Slot;32]=[Slot {};32]
+    retries:u64=0,slots:[Slot;32]=[Slot {};32]
 }
 fn seq(id:u64,n:u64)->u64 { ((id>>16)+n)&65535 }
 fn header(mut data:[u8],id:u64,n:u64,t:u64,fin:bool) {
@@ -57,15 +57,21 @@ fn report(mut p:[u8],tx:Flow,rx:Flow)->u64 {
     let gap=rx.first
     while gap<rx.next && rx.slots[gap%WINDOW].len!=0 { gap+=1 }
     if gap==rx.next || rx.fin { return 52 }
-    put(mut p,52,0x81cd0003,4);put(mut p,56,tx.id,4)
-    put(mut p,60,rx.id,4);put(mut p,64,seq(rx.id,gap),2)
-    let mask=0u64
-    for i:u64 in 0..16 {
-        let n=gap+1+i
-        if n<rx.next && rx.slots[n%WINDOW].len==0 { mask=mask|(1u64<<i) }
+    put(mut p,56,tx.id,4);put(mut p,60,rx.id,4)
+    let end=64u64
+    while gap<rx.next && end+4<=p.len && end<72 {
+        put(mut p,end,seq(rx.id,gap),2)
+        let bits=0u64
+        for i:u64 in 0..16 {
+            let n=gap+1+i
+            if n<rx.next && rx.slots[n%WINDOW].len==0 { bits|=1u64<<i }
+        }
+        put(mut p,end+2,bits,2);end+=4
+        gap+=17
+        while gap<rx.next && rx.slots[gap%WINDOW].len!=0 { gap+=1 }
     }
-    put(mut p,66,mask,2)
-    68
+    put(mut p,52,if end==72 { 0x81cd0004u64 } else { 0x81cd0003u64 },4)
+    end
 }
 fn addressed(target:u64,tx:u64,rx:u64,ack:u64,n:u64)->bool {
     target==tx || (target==0 && rx==0 && ack==0 && n==52)
@@ -76,7 +82,7 @@ fn datagram(fd:i32,data:[u8])->bool needs { Io } fails { std.os.Errno } {
     n!=0
 }
 fn control(mut tx:Flow,mut rx:Flow,p:[u8],repair:bool)->bool {
-    if (p.len!=52 && p.len!=68) || get(p,0,4)!=0x80c90001 || get(p,8,4)!=0x81ca0004 ||
+    if (p.len!=52 && p.len!=68 && p.len!=72) || get(p,0,4)!=0x80c90001 || get(p,8,4)!=0x81ca0004 ||
         get(p,16,2)!=264 || get(p,26,2)!=0 || get(p,28,4)!=0x80cc0005 || get(p,36,4)!=0x52424431 { return false }
     let id=get(p,4,4)
     if id==0 || id&1!=0 || (id&2)==(tx.id&2) || (rx.id!=0 && rx.id!=id) || get(p,12,4)!=id || get(p,32,4)!=id { return false }
@@ -84,19 +90,28 @@ fn control(mut tx:Flow,mut rx:Flow,p:[u8],repair:bool)->bool {
     let target=get(p,44,4)
     if !announced(rx.first,rx.terminal,sent) || ack>tx.next ||
         !addressed(target,tx.id,rx.id,ack,p.len) { return false }
-    if p.len==68 && (get(p,52,4)!=0x81cd0003 || get(p,56,4)!=id || get(p,60,4)!=tx.id) { return false }
+    if p.len>=68 && (get(p,52,4)!=0x81cd0003+(p.len-68)/4 || get(p,56,4)!=id || get(p,60,4)!=tx.id) { return false }
     rx.id=id
     if sent>rx.next { rx.next=sent }
-    if ack>tx.first { tx.first=ack }
-    if p.len!=68 || !repair { return true }
-    let base=get(p,64,2);let bits=get(p,66,2)*2+1
-    for n:u64 in tx.first..tx.next {
-        let delta=(65536+seq(tx.id,n)-base)&65535
-        if delta<=16 && bits&(1u64<<delta)!=0 {
+    while tx.first<ack {
+        let bit=1u64<<(tx.first%WINDOW)
+        tx.retries=tx.retries^(tx.retries&bit)
+        tx.first+=1
+    }
+    if p.len<68 || !repair { return true }
+    let at=64u64
+    while at<p.len {
+        let base=get(p,at,2);let bits=get(p,at+2,2)*2+1
+        let delta=(65536+base-seq(tx.id,tx.first))&65535
+        for k:u64 in 0..17 {
+            if bits&(1u64<<k)==0 { continue }
+            let n=tx.first+((delta+k)&65535)
+            if n>=tx.next { continue }
             let i=n%WINDOW
-            tx.slots[i].data[11]=tx.slots[i].data[11]|1
-            tx.slots[i].retry=true
+            tx.slots[i].data[11]|=1
+            tx.retries|=1u64<<i
         }
+        at+=4
     }
     true
 }
@@ -107,9 +122,9 @@ fn pending(prior:u64,more:bool,advanced:bool,t:u64)->u64 {
 }
 fn pump(id:u64) needs { Io } fails { std.os.Errno } {
     let tx=Flow { id };let rx=Flow {}
-    let p=[0u8;1200];let rtcp=[0u8;68]
+    let p=[0u8;1200];let rtcp=[0u8;72]
     let inbound=0u64;let outbound=0u64
-    let queued=false;let repair=false;let blocked=false
+    let queued=false;let blocked=false;let nack_at=0u64
     let report_at=0u64;let repair_at=0u64
     let idle=now()?+TIMEOUT;let finish=0u64
     loop {
@@ -118,38 +133,47 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
         if !rx.fin && rx.slots[idx].len!=0 { a=a|WRITE }
         let end=earlier(earlier(idle,inbound),outbound)
         let until=if blocked { end } else { std.num.min(report_at,end) }
-        wait(a,if queued || repair { READ|WRITE } else { READ },
+        wait(a,if queued || tx.retries!=0 { READ|WRITE } else { READ },
             if blocked { READ|WRITE } else { READ },earlier(until,finish))?
         let t=now()?
         if finish!=0 && t>=finish { return }
         check(t<end)?
         let delivered=rx.first;let credited=tx.first
-        let ctrl=receive(AUX,mut p,true)?
-        if ctrl>0 {
+        for attempt:u64 in 0..8 {
+            let ctrl=receive(AUX,mut p,true)?
+            if ctrl<0 { break }
             let valid=control(mut tx,mut rx,p[..ctrl.to_u64()],t>=repair_at)
-            if valid && ctrl==68 && t>=repair_at { repair_at=t+NACK }
+            if valid && ctrl>=68 && t>=repair_at { repair_at=t+NACK }
         }
-        let packet=receive(NET,mut p,true)?
-        if packet>=16 && (get(p,8,4)&2)!=(id&2) { let _=incoming(mut rx,p[..packet.to_u64()]) }
-        let len=rx.slots[idx].len
-        if !rx.fin && len!=0 {
+        for attempt:u64 in 0..WINDOW {
+            let packet=receive(NET,mut p,true)?
+            if packet<0 { break }
+            if packet>=16 && (get(p,8,4)&2)!=(id&2) { let _=incoming(mut rx,p[..packet.to_u64()]) }
+        }
+        while !rx.fin && rx.first<rx.next {
+            let slot=rx.first%WINDOW
+            let len=rx.slots[slot].len
+            if len==0 { break }
             if len==16 { rx.fin=true;let _=Io.finish(LOCAL,1)? }
             else {
-                let start=rx.slots[idx].at
-                let n=send(LOCAL,rx.slots[idx].data[start..len])?
-                rx.slots[idx].at+=n
+                let start=rx.slots[slot].at
+                let n=send(LOCAL,rx.slots[slot].data[start..len])?
+                rx.slots[slot].at+=n
             }
-            if rx.slots[idx].at==len {
-                rx.slots[idx].len=0;rx.first+=1
-                if rx.fin || rx.first%16==0 { report_at=t }
-            }
+            if rx.slots[slot].at!=len { break }
+            rx.slots[slot].len=0;rx.first+=1
+            if rx.fin || rx.first%16==0 { report_at=t }
         }
-        repair=false
-        for n:u64 in tx.first..tx.next {
-            let i=n%WINDOW
-            if tx.slots[i].retry {
-                if !datagram(NET,tx.slots[i].data[..tx.slots[i].len])? { repair=true;break }
-                tx.slots[i].retry=false
+        if rx.first<rx.next && rx.slots[rx.first%WINDOW].len==0 {
+            report_at=std.num.min(report_at,std.num.max(t,nack_at))
+        }
+        if tx.retries!=0 {
+            for n:u64 in tx.first..tx.next {
+                let i=n%WINDOW;let bit=1u64<<i
+                if tx.retries&bit==0 { continue }
+                if !datagram(NET,tx.slots[i].data[..tx.slots[i].len])? { break }
+                tx.retries^=bit
+                if tx.retries==0 { break }
             }
         }
         let i=tx.next%WINDOW
@@ -160,7 +184,7 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
                 tx.fin=n==0
                 header(mut tx.slots[i].data,id,tx.next,t,tx.fin)
                 tx.slots[i].len=16+n.to_u64()
-                tx.slots[i].retry=false;queued=true
+                queued=true
             }
         }
         if queued && datagram(NET,tx.slots[i].data[..tx.slots[i].len])? {
@@ -174,7 +198,7 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
         if t>=report_at {
             let n=report(mut rtcp,tx,rx)
             blocked= !datagram(AUX,rtcp[..n])?
-            if !blocked { report_at=t+INTERVAL }
+            if !blocked { report_at=t+INTERVAL;if n>=68 { nack_at=t+NACK } }
         }
         if !blocked && !queued && tx.fin && tx.first==tx.next && rx.fin && finish==0 {
             // Both directions are complete. Start a fixed linger only once
@@ -244,7 +268,7 @@ fn counterexample()->u64 {
     if report(mut p,peer,gaps)!=68 || get(p,64,2)!=65535 || get(p,66,2)!=5 { return 5304 }
     let sender=Flow { id:0xffff0010,next:4 };let receiver=Flow {}
     if !control(mut sender,mut receiver,p,true) { return 5305 }
-    for i:u64 in 0..4 { if sender.slots[i].retry!=(i!=2) { return 5306 } }
+    for i:u64 in 0..4 { if (sender.retries&(1u64<<i)!=0)!=(i!=2) { return 5306 } }
     for base:u64 in 65504..65537 {
         for i:u64 in 0..WINDOW {
             if (65536+seq(2,base+i)-seq(2,base))&65535!=i || (base+i)%WINDOW!=(base%WINDOW+i)%WINDOW { return base }

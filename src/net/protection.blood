@@ -14,9 +14,10 @@ fn expand(prk:[u8],label:[u8],context:[u8],mut out:[u8]) fails { std.os.Errno } 
 }
 struct Protection {
     key:[u8;32]=[0u8;32],iv:[u8;12]=[0u8;12],hp:[u8;3840]=[0u8;3840],width:u64=0,
-    number:u64=0
+    schedule:Vec<std.crypto.AesGcmKey>=Vec.new(),number:u64=0
 }
 fn wipe(mut p:Protection) {
+    if p.schedule.len()!=0 { p.schedule[0].wipe() }
     std.mem.volatile_zero(mut p.key);std.mem.volatile_zero(mut p.hp)
     std.mem.volatile_zero(mut p.iv);p.width=0
 }
@@ -28,6 +29,12 @@ fn protect(mut p:Protection,secret:[u8]) fails { std.os.Errno } {
     expand(secret,b"quic iv",b"",mut p.iv)?
     expand(secret,b"quic hp",b"",mut hp[..n])?
     let _=aes_expand(hp[..n],mut p.hp)
+    // Reserve the single slot before exposing key material. Derive into
+    // its final storage and wipe in place when the epoch is retired.
+    try {
+        if p.schedule.len()==0 { p.schedule.push(std.crypto.AesGcmKey.new([0u8;16])?) }
+        p.schedule[0].init_in_place(p.key[..n])?
+    } catch { _=>fail bad() }
     p.width=n
 }
 fn initial(mut p:Protection,cid:[u8],client:bool) fails { std.os.Errno } {
@@ -49,7 +56,7 @@ fn nonce(p:Protection,n:u64)->[u8;12] {
     b
 }
 test "RFC 9001 Appendix A client key, IV and header mask" {
-    let p=Protection {}
+    let p=Protection {};defer wipe(mut p)
     try { initial(mut p,b"\x83\x94\xc8\xf0\x3e\x51\x57\x08",true)? } catch { _=>assert false }
     assert std.bytes.eq(p.key[..16],b"\x1f\x36\x96\x13\xdd\x76\xd5\x46\x77\x30\xef\xcb\xe3\xb1\xa2\x2d")
     assert std.bytes.eq(p.iv,b"\xfa\x04\x4b\x2f\x42\xa3\xfd\x3b\x46\xfb\x25\x5c")
@@ -93,13 +100,19 @@ fn seal(mut p:Protection,r:Route,level:u8,frame:[u8],mut buf:[u8])->u64 fails { 
     check(p.width!=0 && p.number<LIMIT_PN && frame.len<=1154)?
     let n=packet_size(level,frame.len)
     let at=header(mut buf,r,level,p.number,n)
-    let plain=[0u8;1154]
-    for i:u64 in 0..frame.len { plain[i]=frame[i] }
-    let b=std.bytes.Bytes.new()
-    try { std.crypto.aes_gcm_seal(p.key[..p.width],nonce(p,p.number),buf[..at+4],plain[..n-at-20],mut b)? }
-    catch { _=>fail bad() }
+    let header_len=at+4
+    let aad=[0u8;30]
+    let _=std.slice.copy_bytes(mut aad[..header_len],buf[..header_len])
+    let iv=nonce(p,p.number)
+    // Only Initial needs padding. The other levels can seal the caller's span directly.
+    try {
+        if level==FIRST {
+            let plain=[0u8;1154]
+            let _=std.slice.copy_bytes(mut plain[..frame.len],frame)
+            p.schedule[0].seal_into(iv,aad[..header_len],plain,mut buf[header_len..n])?
+        } else { p.schedule[0].seal_into(iv,aad[..header_len],frame,mut buf[header_len..n])? }
+    } catch { _=>fail bad() }
     p.number+=1
-    for i:u64 in 0..b.len() { buf[at+4+i]=b.view_of()[i] }
     mask(p,mut buf,at)
     n
 }
@@ -109,7 +122,7 @@ fn unseal(p:Protection,level:u8,mut buf:[u8],mut body:std.bytes.Bytes)->u64 fail
     mask(p,mut buf,at)
     let num=get(buf,at,4)
     check(buf[0]==FLAGS[level.to_u64()] && num<LIMIT_PN)?
-    try { std.crypto.aes_gcm_open(p.key[..p.width],nonce(p,num),buf[..at+4],buf[at+4..],mut body)? }
+    try { p.schedule[0].open(nonce(p,num),buf[..at+4],buf[at+4..],mut body)? }
     catch { _=>fail bad() }
     num
 }
