@@ -54,6 +54,7 @@ fn negotiate(client:bool) needs { Io } fails { std.os.Errno } {
     }
 }
 fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
+    let _=Io.close_range(5,5,0)?
     socket(NET,1,6)?
     negotiate(client)?
     let tx=[0u8;8216];let rx=[0u8;8216]

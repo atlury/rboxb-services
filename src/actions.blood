@@ -184,8 +184,6 @@ fn packages(op:str,arg:str,mut pending:str) -> str needs { std.sys.Process } {
 }
 fn invalid() -> std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
 fn image_size(n:i64)->bool { n>=0 && n<=67108864 }
-// O_PATH descriptors have zero access mode bits too, but do not grant read access.
-fn read_only(flags:i32)->bool { flags&(2097152|3)==0 }
 fn action_counterexample()->u64 {
     for b:u64 in 0..256 {
         if hex(b.to_u8())!=((48<=b && b<=57) || (65<=b && b<=70) || (97<=b && b<=102)) { return 6004 }
@@ -195,17 +193,14 @@ fn action_counterexample()->u64 {
         address(b"1.2.3.4",true) || !address(b"1.2.3.4",false) { return 6006 }
     if !decimal(b"0",0) || decimal(b"",1) || decimal(b"1a",99) || decimal(b"000",1) ||
         !identity(b"11:22:33:44:55:FF",true) || identity(b"11:22:33:44:55:xF",true) ||
-        printer(b"-d") || !printer(b"Office_2") { return 6005 }
+        printer(b"") || printer(b"-d") || !printer(b"Office_2") { return 6005 }
     let name=[65u8;64]
     if !printer(name[..63]) || printer(name) { return 6007 }
     if !identity(b"01234567-89ab-CDEF-0123-456789abcdef",false) ||
         identity(b"01234567-89ab-CDEF_0123-456789abcdef",false) ||
         identity(b"01234567-89ab-CDEF-0123-456789abcde",false) { return 6008 }
     if !decimal(b"2147483647",2147483647) || decimal(b"2147483648",2147483647) ||
-        decimal(b"012",255) || decimal(b"256",255) || !decimal(b"255",255) { return 6001 }
-    for mode:i32 in 0..4 {
-        if read_only(mode|524288)!=(mode==0) || read_only(mode|2097152) { return 6002 }
-    }
+        decimal(b"10000000000",std.u64.MAX) || decimal(b"012",255) || decimal(b"256",255) || !decimal(b"255",255) { return 6001 }
     if image_size(-1) || !image_size(0) || !image_size(67108864) || image_size(67108865) { return 6003 }
     0
 }
@@ -294,6 +289,7 @@ fn dispatch(role:str,request:str,mut pending:str) -> str needs { std.sys.Process
     if role=="updates" { return packages(op,arg,mut pending) }
     let disk=role=="drives" && arg=="" && (op=="format" || op=="repair")
     if disk || role=="devices" && (op=="print" && printer(arg) || op=="scan" && arg=="") {
+        pending="".clone()
         let live=false
         return try {
             let dir=std.os.DirFd.open_dir_nofollow_bytes(b".")?

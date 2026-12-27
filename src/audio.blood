@@ -15,8 +15,7 @@ extern service Device {
 }
 // Linux LP64 sock_filter and sock_fprog. Reject other syscall ABIs,
 // then remove both launch operations after the trusted loader finishes.
-fn no_exec() needs { Device } fails { std.os.Errno } {
-    let ins=[0u8;64]
+fn exec_filter(mut ins:[u8]) {
     // LD arch, JEQ arch else deny, LD number, deny non-native range, JEQ execve
     // or execveat to deny, RET allow, RET EPERM. The kernel copies the
     // instructions synchronously while both local buffers remain live.
@@ -26,6 +25,29 @@ fn no_exec() needs { Device } fails { std.os.Errno } {
         ins[8*i+j]=((ops[i]>>(8*j))&255).to_u8()
         ins[8*i+4+j]=((args[i]>>(8*j))&255).to_u8()
     } }
+}
+// Interpret only the four operations emitted above. An unknown encoding,
+// an invalid load or a jump out of the program must fail verification.
+fn filter_result(ins:[u8],arch:u64,nr:u64)->u64 {
+    let pc=0u64;let value=0u64
+    while pc<8 {
+        let at=pc*8
+        if ins[at+1]!=0 { return 0 }
+        let op=ins[at]
+        let k=0u64
+        for j:u64 in 0..4 { k=k|(ins[at+4+j].to_u64()<<(8*j)) }
+        pc+=1
+        if op==32 {
+            if k==4 { value=arch } else if k==0 { value=nr } else { return 0 }
+        } else if op==21 || op==53 {
+            let jump=if op==21 { value==k } else { value>=k }
+            pc+=ins[at+(if jump { 2u64 } else { 3u64 })].to_u64()
+        } else if op==6 { return k } else { return 0 }
+    }
+    0
+}
+fn no_exec() needs { Device } fails { std.os.Errno } {
+    let ins=[0u8;64];exec_filter(mut ins)
     let prog=[0u8;16];prog[0]=8
     let code=Device.address(ins,32,1)
     for j:u64 in 0..8 { prog[8+j]=((code>>(8*j))&255).to_u8() }
@@ -81,6 +103,13 @@ fn session(silent:bool,local:bool) needs { Pcm,Packet,Device,std.os.Libc } fails
     }
 }
 fn audio_counterexample()->u64 {
+    let ins=[0u8;64];exec_filter(mut ins)
+    if ins[0]!=32 { return 6990 }
+    for nr in [0u64,EXEC-1,EXEC,EXEC+1,EXEC_AT-1,EXEC_AT,EXEC_AT+1,0x3fffffffu64,0x40000000u64,0xffffffffu64] {
+        let deny=nr==EXEC || nr==EXEC_AT || nr>=0x40000000
+        if filter_result(ins,AUDIT,nr)!=(if deny { 0x50001u64 } else { 0x7fff0000u64 }) { return 6991 }
+        if filter_result(ins,AUDIT^1,nr)!=0x50001 { return 6992 }
+    }
     for n:u64 in 0..19202 {
         if pcm_size(n)!=(n/4>=240 && n/4<=4800 && (n/4)*4==n) { return 7000+n }
     }

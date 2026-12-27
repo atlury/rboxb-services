@@ -181,9 +181,13 @@ fn process(mut c:Channel,level:u8,pn:u64,data:[u8]) needs { Io } fails { std.os.
                 c.reply=pn
                 return
             }
-            check(c.used==0)?
+            // An empty opener can be retried while offset zero is draining.
+            // Only FIN needs the preceding bytes delivered first.
+            if data[0]==15 {
+                check(c.used==0)?
+                c.finished=true;let _=Io.finish(LOCAL,1)?
+            }
             c.started=true
-            if data[0]==15 { c.finished=true;let _=Io.finish(LOCAL,1)? }
         } else { check(at+n<=c.offset)? }
     } else { fail bad() }
     ack(mut c,level,pn)?
@@ -421,8 +425,11 @@ fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {
     let pin=[0u8;1952];let seed=[0u8;32];defer std.mem.volatile_zero(mut seed)
     for i:u64 in 0..32 { seed[i]=keys[i] }
     for i:u64 in 0..1952 { pin[i]=keys[32+i] }
+    std.mem.volatile_zero(mut keys)
+    check(!std.crypto.ct_eq(seed,[0u8;32]) && !padding(pin[32..]))?
     mldsa65_keygen(seed,mut local)
-    check(!padding(seed) && !padding(pin[32..]) && !std.crypto.ct_eq(pin,local.pk))?
+    std.mem.volatile_zero(mut seed)
+    check(!std.crypto.ct_eq(pin,local.pk))?
     let ids=[0u8;16];let _=KeyOS.random(mut ids)?
     let a=get(ids,0,8);let b=get(ids,8,8)
     check(a!=0 && b!=0 && a!=b)?
@@ -431,12 +438,12 @@ fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {
     let c=Channel { r,offer:r,candidate:std.bytes.Bytes.new(),hello:std.bytes.Bytes.new(),auth:std.bytes.Bytes.new(),deadline:now()?+TIMEOUT }
     defer retire(mut c.first);defer retire(mut c.hs);defer retire(mut c.app)
     exchange(mut c,local,pin)?
-    std.mem.volatile_zero(mut local.sk);std.mem.volatile_zero(mut seed);std.mem.volatile_zero(mut keys)
+    std.mem.volatile_zero(mut local.sk)
     pump(mut c)?
 }
 fn counterexample()->u64 {
     for credit:u64 in 1199..1202 {
-        if waiting_credit(true,credit,1200) || waiting_credit(false,credit,1200)!=(credit==1199) { return 5702 }
+        if waiting_credit(true,credit,1200) || waiting_credit(false,credit,1200)!=(credit==1199) { return 5703 }
     }
     let window=Received {}
     if !fresh(mut window,0) || fresh(mut window,0) || !fresh(mut window,64) { return 5700 }
@@ -498,9 +505,11 @@ fn counterexample()->u64 {
     for n:u64 in 0..(FIRST_CHUNK+1) {
         let ok=try {
             let len=varint_len(n)?
-            let first=n+46+1+varint_len(8192)?+len
-            let app=n+29+2+varint_len(268435456)?+len
-            first<=1200 && app<=1200
+            let first=n+1+varint_len(8192)?+len
+            let app=n+2+varint_len(268435456)?+len
+            let size=packet_size(APP,app)
+            first+46<=packet_size(FIRST,first) && packet_size(FIRST,first)==1200 &&
+                size==app+29 && size<=1200 && packet_size(HS,first)==first+45
         } catch { _=>false }
         if !ok { return n+1 }
     }

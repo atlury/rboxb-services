@@ -235,6 +235,16 @@ fn counterexample()->u64 {
         pending(0,true,false,5)!=15005 || pending(7,false,true,5)!=0 { return 5302 }
     if !addressed(0,2,0,0,52) || addressed(0,2,4,0,52) || addressed(0,2,0,1,52) ||
         addressed(0,2,0,0,68) || !addressed(2,2,4,0,68) { return 5303 }
+    // Three missing serials span the 16-bit wrap, with one present
+    // between them. The received NACK must mark only the gaps.
+    let p=[0u8;68]
+    let peer=Flow { id:2 }
+    let gaps=Flow { id:0xffff0010,next:4 }
+    gaps.slots[2].len=17
+    if report(mut p,peer,gaps)!=68 || get(p,64,2)!=65535 || get(p,66,2)!=5 { return 5304 }
+    let sender=Flow { id:0xffff0010,next:4 };let receiver=Flow {}
+    if !control(mut sender,mut receiver,p,true) { return 5305 }
+    for i:u64 in 0..4 { if sender.slots[i].retry!=(i!=2) { return 5306 } }
     for base:u64 in 65504..65537 {
         for i:u64 in 0..WINDOW {
             if (65536+seq(2,base+i)-seq(2,base))&65535!=i || (base+i)%WINDOW!=(base%WINDOW+i)%WINDOW { return base }
