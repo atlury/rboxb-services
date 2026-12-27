@@ -82,7 +82,7 @@ def delivery(net):
     print('quic delayed ACK, lost retry, byte order and final ACK recovery OK')
 
 
-def reordered_window(net):
+def reordered_window(net, split):
     left, x = net['udp']()
     y, right = net['udp']()
     pins = net['pins'](net['provision']())
@@ -133,22 +133,32 @@ def reordered_window(net):
         y.send(flight[-1])
         assert b.recv(7700, socket.MSG_WAITALL)==content[:7700]
         retries = []
-        while len(retries)<2:
+        while len(retries)<(3 if split else 2):
             src, data = packet()
             if src is x and not data[0]&128 and len(data)>1100:
                 retries.append(data)
             else:
                 (y if src is x else x).send(data)
         # Fresh packet number for an already-buffered segment, then the gap.
-        y.send(retries[1])
+        # Relative to the lost PN, delivery acknowledges either 2..9 or
+        # 1, 3..8, 10. The latter must leave both holes unacknowledged.
+        y.send(retries[-1])
         y.send(retries[0])
         assert b.recv(8800, socket.MSG_WAITALL)==content[7700:]
         a.sendall(b'end')
+        replies = 0
         while True:
             src, data = packet()
+            if src is y and not data[0]&128:
+                assert len(data)==34
+                replies += 1
+            if src is x and not data[0]&128 and len(data)>1100:
+                # Do not let a late retransmission solicit an extra ACK.
+                continue
             (y if src is x else x).send(data)
             if src is x and not data[0]&128 and len(data)<100:
                 break
+        assert replies==(3 if split else 1), (split,replies)
         assert b.recv(3, socket.MSG_WAITALL)==b'end'
     print('quic eight-slot reorder, gap recovery, duplicate segment and late opener OK')
 
@@ -159,4 +169,4 @@ if __name__=='__main__':
     net = runpy.run_path(str(Path(__file__).with_name('net_test.py')))
     setup_loss(net)
     delivery(net)
-    reordered_window(net)
+    for split in (False, True):reordered_window(net, split)

@@ -200,7 +200,7 @@ fn pump(id:u64) needs { Io } fails { std.os.Errno } {
             blocked= !datagram(AUX,rtcp[..n])?
             if !blocked {
                 report_at=t+INTERVAL
-                if n>=68 { nack_at=t+NACK;report_at=t+2*NACK }
+                if n>=68 { nack_at=t+2*NACK;report_at=nack_at }
             }
         }
         if !blocked && !queued && tx.fin && tx.first==tx.next && rx.fin && finish==0 {

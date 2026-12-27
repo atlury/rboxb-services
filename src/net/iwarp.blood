@@ -64,6 +64,13 @@ fn negotiate(client:bool) needs { Io } fails { std.os.Errno } {
         if !tx { check(std.bytes.eq(buf,expected))? }
     }
 }
+fn frame_need(rx:[u8],begin:u64,got:u64)->u64 fails { std.os.Errno } {
+    if got-begin<2 { return 2 }
+    let len=get(rx,begin,2)
+    check(len>=18 && len<=18+PAYLOAD)?
+    size(len-18)
+}
+fn buffered(rd:u64,begin:u64,got:u64,need:u64)->bool { rd==0 && got-begin>=need }
 fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
     let _=Io.close_range(5,5,0)?
     socket(NET,1,6)?
@@ -83,7 +90,7 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
         let end=earlier(earlier(idle,outbound),inbound)
         // Process complete buffered frames without waiting for another
         // socket edge. Service the opposite direction on every iteration.
-        let ready=rd==0 && got-begin>=need
+        let ready=buffered(rd,begin,got,need)
         if !ready { wait(a,b,0,end)? }
         check(now()?<end)?
         if a&READ!=0 {
@@ -117,11 +124,7 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
                     got+=n.to_u64()
                 }
             }
-            if need==2 && got-begin>=2 {
-                let len=get(rx,begin,2)
-                check(len>=18 && len<=18+PAYLOAD)?
-                need=size(len-18)
-            }
+            if need==2 { need=frame_need(rx,begin,got)? }
             if got-begin>=need {
                 check(valid(rx[begin..begin+need],in_id))?
                 in_id+=1;rd=begin+20
@@ -137,7 +140,10 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
             if rd==limit {
                 begin+=need;rd=0;need=2
                 if begin==got { begin=0;got=0;inbound=0 }
-                else { inbound=arrived }
+                else {
+                    inbound=arrived
+                    need=frame_need(rx,begin,got)?
+                }
             }
         }
     }
@@ -155,6 +161,10 @@ fn counterexample()->u64 {
         let total=size(n)
         if total<24+n || total>27+n || total>8216 || total%4!=0 { return n+1 }
     }
+    let prefix=[0u8;32];prefix[25]=19
+    let ok=try { frame_need(prefix,24,25)?==2 && frame_need(prefix,24,26)?==28 } catch { _=>false }
+    if !ok { return 8301 }
+    if buffered(0,24,51,28) || !buffered(0,24,52,28) || buffered(44,24,52,28) { return 8302 }
     let example=[0u8;52]
     let _=frame(mut example[4..],24,1)
     if checksum(example[..48])!=0x83992352 { return 8300 }

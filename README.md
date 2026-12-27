@@ -25,7 +25,7 @@ Signed updates use the existing ML-DSA-65 verifier. Signing and distribution of 
 
 ## Build and check
 
-The [verification record](RESULTS.txt) lists the Linux x86-64 and ARM64 worker hashes and the checks run on each target.
+The [verification record](RESULTS.txt) lists the Linux x86-64 and ARM64 worker hashes and the checks run on each target. It covers the worker and fixture revisions named in that record.
 
 Use the [pinned Blood development source](https://github.com/anomalyco/blood/tree/11902ea066cac203fd4bf16db17514f1760ec324) and the matching Linux linker. The builder checks the compiler digest and a complete list of file digests in its adjacent `std-store`. The 0.0.23 release is used only to bootstrap the development compiler. Run from the repository root.
 
@@ -38,7 +38,7 @@ The archive worker also accepts **sealpack** and **openpack** with the private f
 
 ### Rebuild the Linux compiler
 
-The Linux x86-64 compiler is cross-built with the macOS arm64 development compiler. In the sibling [rboxb checkout](https://github.com/atlury/rboxb/tree/2faeab6c3f4cfbc0e53168f0c6e608aab1274651), run `./verify.sh` to bootstrap and verify the host toolchain. Use an isolated, unprivileged Linux linker container with the image pinned in [linux/verify.py](https://github.com/atlury/rboxb/blob/2faeab6c3f4cfbc0e53168f0c6e608aab1274651/linux/verify.py). Set `RBOX_GUEST` to its ID. The linker needs writable scratch space in `/tmp`. In a private empty directory on the host, set `CLI` to the absolute rboxb checkout path and run the following.
+The Linux x86-64 compiler is cross-built with the macOS arm64 development compiler. In the sibling [rboxb checkout](https://github.com/atlury/rboxb/tree/0221be72ec7a81fba20c6cb0c69e7c0280e1c689), run `./verify.sh` to bootstrap and verify the host toolchain. Use an isolated, unprivileged Linux linker container with the image pinned in [linux/verify.py](https://github.com/atlury/rboxb/blob/0221be72ec7a81fba20c6cb0c69e7c0280e1c689/linux/verify.py). Set `RBOX_GUEST` to its ID. The linker needs writable scratch space in `/tmp`. In a private empty directory on the host, set `CLI` to the absolute rboxb checkout path and run the following.
 
     set -eu
     export CLI RBOX_GUEST BLOOD_JOBS=6 SOURCE_DATE_EPOCH=0

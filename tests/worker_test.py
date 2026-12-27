@@ -309,6 +309,6 @@ exec /usr/bin/clang "$@"
         linger()
         pressure('iwarp',())
         pressure('rist',net['udp']())
-        print('Homa, iWARP and RIST started at 14.95 s and retried after 15 s')
         pressure('quic',net['pins'](keys))
         for mode in ('quic-rx','quic-ack'):inbound_quic(keys,mode)
+        print('Homa, iWARP, RIST and QUIC started at 14.95 s and retried after 15 s')
