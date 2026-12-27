@@ -4,6 +4,10 @@ namespace rb
 const HOMA:u32=146
 const REGION:u64=18874368 // lazy VM for up to 256 CPU IDs plus two maximal messages
 const PAGE:u64=65536
+// The receive descriptor occupies bytes 0..103. The outbound reply and
+// local iovec remain live across reads of that descriptor.
+const HOMA_REPLY:u64=128
+const HOMA_IOV:u64=144
 const TX:u64=256
 const MAX_RPC:u64=16384
 const MAP_SIZE:u64=REGION+TX+MAX_RPC
@@ -36,8 +40,8 @@ fn load(mut dst:[u8],addr:u64) needs { Homa } { let _=Homa.copy_in(mut dst,addr,
 fn local_vector(s:u64,addr:u64,len:u64)->Message needs { Homa } {
     let v=[0u8;16]
     little(mut v,0,8,addr);little(mut v,8,8,len)
-    let _=Homa.copy_out(s+144,v)
-    Message { name:0,namelen:0,vec:s+144,count:1,control:0,len:0 }
+    let _=Homa.copy_out(s+HOMA_IOV,v)
+    Message { name:0,namelen:0,vec:s+HOMA_IOV,count:1,control:0,len:0 }
 }
 // Return zero only for a transient error. The event loop retains the
 // payload while servicing the reverse direction and recycling pages.
@@ -48,7 +52,7 @@ fn rpc(base:u64,peer:[u8],len:u64,id:u64,cookie:u64)->u64 needs { Homa } fails {
     // the registered receive area and persists across the synchronous call.
     let b=[0u8;72]
     for i:u64 in 0..16 { b[i]=peer[i] }
-    little(mut b,16,8,if id==0 { s+TX } else { s+128 });little(mut b,24,8,len)
+    little(mut b,16,8,if id==0 { s+TX } else { s+HOMA_REPLY });little(mut b,24,8,len)
     little(mut b,32,8,id);little(mut b,40,8,cookie)
     if id==0 { little(mut b,48,8,s+64) }
     let _=Homa.copy_out(s,b)
@@ -134,7 +138,7 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
             load(mut ack,base+off)
             check(get(ack,0,8)==expected)?
             expected+=1
-            let _=Homa.copy_out(s+128,ack)
+            let _=Homa.copy_out(s+HOMA_REPLY,ack)
             if n==8 { done=true;let _=Io.finish(LOCAL,1)? }
             else {
                 // The receive page is valid until the next recvmsg. Only
@@ -176,7 +180,7 @@ test "page fragments cannot span the end of the Homa receive region" {
     for n:u64 in 8..16386 { assert page_ok(PAGE-n,n)==(n<=MAX_RPC) }
 }
 fn counterexample()->u64 {
-    if page_ok(REGION,8) || page_ok(0,MAX_RPC+1) || TX<104 || TX+MAX_RPC>MAP_SIZE-REGION { return 1 }
+    if page_ok(REGION,8) || page_ok(0,MAX_RPC+1) || HOMA_REPLY<104 || HOMA_IOV<HOMA_REPLY+8 || TX<HOMA_IOV+16 || TX+MAX_RPC>MAP_SIZE-REGION { return 1 }
     for i:u64 in 1..1025 {
         if page_ok(REGION-i,8)!=(i>=8) || page_ok(PAGE-i,8)!=(i>=8) { return 10+i }
     }

@@ -22,6 +22,25 @@ chmod 600 grow/Volume.img
 printf fixture >applet
 "$RBD_TEST_DRIVER" startup
 if (( audio )); then
+    # Check what the builder actually staged against this worker host's ABI.
+    (
+        source "$RBD_TESTS/../build.sh"
+        mkdir audio-abi
+        stage_service audio-abi rbd-audio "$(uname -m)"
+        sed -nE 's/^const ([A-Z_]+):u64=([0-9]+)$/#define STAGED_\1 \2U/p' audio-abi/arch.blood >audio-abi/abi.h
+        gcc -std=c11 -Wall -Werror -fsyntax-only -include audio-abi/abi.h -x c - <<'ABI'
+#include <linux/audit.h>
+#include <sys/syscall.h>
+#ifdef __x86_64__
+_Static_assert(STAGED_AUDIT == AUDIT_ARCH_X86_64, "x86-64 audit architecture");
+#elif defined(__aarch64__)
+_Static_assert(STAGED_AUDIT == AUDIT_ARCH_AARCH64, "AArch64 audit architecture");
+#else
+#error Unsupported worker target
+#endif
+_Static_assert(STAGED_EXEC == SYS_execve && STAGED_EXEC_AT == SYS_execveat, "execution syscall numbers");
+ABI
+    )
     if [[ ! -e $RBD_AUDIO ]]; then
         # Link just this disposable test binary against the scripted PCM provider.
         cat >clang <<'WRAPPER'

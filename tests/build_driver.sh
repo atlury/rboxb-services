@@ -10,6 +10,7 @@ select_compiler
 target=${2:-x86_64-unknown-linux-gnu}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/rbd-driver.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
 cp "$here"/driver/*.blood "$tmp/"
 (cd "$tmp" && bounded 420 "$compiler" build --target "$target" --release --opt z -o driver) >&2
 chmod 700 "$tmp/driver"

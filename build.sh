@@ -3,7 +3,7 @@
 set -euo pipefail
 service_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 source "$service_root/toolchain.sh"
-APPLET_REV=9cc17558fa7f5756c7672b1a4c805dbb0737fc5c
+APPLET_REV=ea9084b27b77c5705118ac7fb309457034be50e9
 PCM='"snd_pcm_open","snd_pcm_set_params","snd_pcm_wait","snd_pcm_writei","snd_pcm_state","snd_pcm_start","snd_pcm_prepare","snd_pcm_delay","snd_pcm_drop","snd_pcm_close"'
 network_workers=(rbd-iwarp rbd-rist rbd-quic rbd-homa rbd-time)
 
@@ -11,6 +11,11 @@ stage_service() {
     local pkg=$1 name=$2 arch=$3 repo=${4:-$service_root/../rboxb}
     local ns=rb caps=.Env symbols extra='' module audit exec_nr at_nr archive
     local src=$service_root/src
+    case $arch in
+        arm64|aarch64) arch=arm64 ;;
+        x86_64) ;;
+        *) fail_build "Unsupported worker architecture $arch" ;;
+    esac
     case $name in
         rbd-iwarp|rbd-rist|rbd-quic|rbd-homa|rbd-time)
             symbols='"prctl","getuid","geteuid","close_range","clock_gettime","poll","recv","send","shutdown","getentropy"'
@@ -76,6 +81,7 @@ build_worker() (
     local out=$1 name=$2 tmp
     tmp=$(mktemp -d "$out/.worker.XXXXXXXX")
     trap 'rm -rf -- "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
     prepare_service "$tmp" "$name" x86_64 "${3:-$service_root/../rboxb}"
     (cd "$tmp" && bounded 420 "$compiler" build --target x86_64-unknown-linux-gnu --release --opt z -o "$name")
     chmod 755 "$tmp/$name"
@@ -86,6 +92,10 @@ build_worker() (
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     umask 077
     if [[ ${1:-} == --network && $# == 2 ]]; then set -- "$2" --network; fi
+    usage='usage: build.sh OUT [--network | --worker NAME] or build.sh --package DIR NAME ARCH REPO'
+    if [[ $# == 1 && $1 == --help ]]; then echo "$usage"; exit 0; fi
+    if [[ ${1:-} == -* && ${1:-} != --package ]]; then fail_build "$usage"; fi
+    if [[ ${1:-} == --package && $# != 5 ]]; then fail_build "$usage"; fi
     if [[ $# == 1 ]]; then workers=(rbd-services rbd-seat)
     elif [[ $# == 2 && $2 == --network ]]; then workers=("${network_workers[@]}")
     elif [[ $# == 3 && $2 == --worker ]]; then workers=("$3")
@@ -93,9 +103,9 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
         select_compiler
         prepare_service "$2" "$3" "$4" "$5"
         exit
-    else fail_build 'usage: build.sh OUT [--network | --worker NAME]'; fi
+    else fail_build "$usage"; fi
     select_compiler
     mkdir -p -- "$1"
-    out=$(cd "$1" && pwd -P)
+    out=$(cd -- "$1" && pwd -P)
     for name in "${workers[@]}"; do build_worker "$out" "$name" "${RBOXB_ROOT:-$service_root/../rboxb}"; done
 fi

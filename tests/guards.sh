@@ -8,6 +8,7 @@ check_guard() (
     local name=$1 old=$2 new=$3 witness=$4 module=${1%%-*} worker src model pkg
     pkg=$(mktemp -d "${TMPDIR:-/tmp}/rbd-guard.XXXXXXXX")
     trap 'rm -rf -- "$pkg"' EXIT
+    trap 'exit 1' HUP INT TERM
     case $module in
         actions) worker=services ;;
         ipc) worker=seat ;;
@@ -90,6 +91,7 @@ check_guard rist-wakeup 'std.num.max(t,nack_at)' t 5308
 check_guard wire-clamp 'return 2147483647 }' 'return 2147483646 }' 30002
 check_guard iwarp-padding 'if b[i]!=0 { return false }' 'if b[i]>1 { return false }' 8210
 check_guard homa-boundary 'n>=8 && n<=MAX_RPC' 'n>=8 && n<MAX_RPC' 1100
+check_guard homa-iovec 'const TX:u64=256' 'const TX:u64=159' 1
 check_guard homa-port 'port<32768' 'port<=32768' 1400
 check_guard time-sample 'prior<=current' 'prior<current' 2500
 check_guard time-deadband 'if low>1000000' 'if low>=1000000' 2320

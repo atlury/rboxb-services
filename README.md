@@ -25,6 +25,8 @@ Signed updates use the existing ML-DSA-65 verifier. Signing and distribution of 
 
 ## Build and check
 
+On macOS, make sure `sha256sum` and GNU `timeout` or `gtimeout` are on PATH. The toolchain verifies both the compiler and the adjacent standard store before staging workers.
+
 The [verification record](RESULTS.txt) lists the Linux x86-64 and ARM64 worker hashes and the checks run on each target. It covers the worker and fixture revisions named in that record.
 
 Use the [pinned Blood development source](https://github.com/anomalyco/blood/tree/11902ea066cac203fd4bf16db17514f1760ec324) and the matching Linux linker. The builder checks the compiler digest and a complete list of file digests in its adjacent `std-store`. The 0.0.23 release is used only to bootstrap the development compiler. Run from the repository root.
