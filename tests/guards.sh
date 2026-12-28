@@ -107,7 +107,8 @@ check_guard iwarp-prefix $'get(rx,begin,2)\n    check(len' $'get(rx,0,2)\n    ch
 check_guard iwarp-buffered 'rd==0 && got-begin>=need' 'rd==0 && got>=need' 8302
 check_guard quic-ranges 'replies[j]==replies[j-1]+1' 'replies[j]==replies[j-1]+2' 5710
 check_guard quic-credit '!done && credit<cost' 'credit<cost' 5703
-check_guard quic-window 'if age>=64' 'if age>=63' 5701
+# The highest-number window runs before the equivalent small-number case.
+check_guard quic-window 'if age>=64' 'if age>=63' 5704
 check_guard actions-id 's.len>10' 's.len>9' 6001
 check_guard ipc-readonly 'flags&(2097152|3)' 'flags&3' 6002
 check_guard actions-image 'n<=67108864' 'n<67108864' 6003
