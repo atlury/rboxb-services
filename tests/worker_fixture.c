@@ -71,7 +71,11 @@ int fstat(int fd,struct stat *st) {
     }
     return rc;
 }
-int poll(struct pollfd *f,nfds_t n,int ms) {
+// Some glibc headers mark poll's array write-only. The fixture also
+// inspects the requested events, so give its definition an independent
+// declaration while keeping the interposed ELF symbol and exact ABI.
+int fixture_poll(struct pollfd *,nfds_t,int) __asm__("poll");
+int fixture_poll(struct pollfd *f,nfds_t n,int ms) {
     // A pending asynchronous UDP error wakes poll even without data.
     if (n==3 && f[2].fd==5 && (test("early-refusal") ||
         (test("late-refusal") && refusal==1))) {
