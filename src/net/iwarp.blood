@@ -4,22 +4,21 @@ namespace rb
 const REQ:[u8]=b"MPA ID Req Frame\x40\x01\0\0"
 const REP:[u8]=b"MPA ID Rep Frame\x40\x01\0\0"
 const PAYLOAD:u64=8192
-fn crc_nibbles()->[u32;16] {
-    let table=[0u32;16]
-    for n:u64 in 0..16 {
+fn crc_octets()->[u32;256] {
+    let table=[0u32;256]
+    for n:u64 in 0..256 {
         let x=n.to_u32()
-        for i:u64 in 0..4 { x=(x>>1)^(if x&1==1 { 2197175160u32 } else { 0u32 }) }
+        for i:u64 in 0..8 { x=(x>>1)^(if x&1==1 { 2197175160u32 } else { 0u32 }) }
         table[n]=x
     }
     table
 }
-const CRC4:[u32;16]=crc_nibbles()
+const CRC8:[u32;256]=crc_octets()
 fn checksum(data:[u8])->u64 {
     let x=4294967295u64
     for b in data {
         x=x^b.to_u64()
-        x=(x>>4)^CRC4[x&15].to_u64()
-        x=(x>>4)^CRC4[x&15].to_u64()
+        x=(x>>8)^CRC8[x&255].to_u64()
     }
     4294967295^x
 }
@@ -147,6 +146,16 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
                 }
             }
         }
+    }
+}
+test "every one-byte CRC matches the reflected bit recurrence" {
+    for n:u64 in 0..256 {
+        let data=[0u8;1];data[0]=n.to_u8()
+        let v=4294967295u64^n
+        for bit:u64 in 0..8 {
+            if v&1==0 { v=v>>1 } else { v=(v>>1)^0x82f63b78 }
+        }
+        assert checksum(data)==(v^4294967295)
     }
 }
 test "RFC 5044 figure 5 CRC including initial zero marker" {
