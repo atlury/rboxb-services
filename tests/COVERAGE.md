@@ -4,6 +4,29 @@ Line ranges refer to the former programs at commit `d1c4ef842ae1345b7197cb1e5a9b
 
 [runner.sh](runner.sh) checks the account, resolves paths, arranges a private temporary tree and driver, and removes the tree on exit. [launch.sh](launch.sh) selects worker arguments and environments. [process.blood](driver/process.blood) maps descriptors above the target range before duplication, closes the rest, kills children on parent loss, checks raw wait statuses and compares event bytes. [io.blood](driver/io.blood) supplies socket and pipe operations, packet boundaries, byte comparisons and monotonic deadlines. Blood assertions remain active in the release driver.
 
+## Isolated arm64 worker run
+
+On Apple silicon, [arm_guest.sh](arm_guest.sh) boots an arm64 Linux kernel with two virtual CPUs, loopback, and a temporary initramfs. No host filesystem, disk, external network or physical audio device is attached. The driver runs as UID 65534 with empty permitted and effective capability sets. The fixture simulates Homa and the PCM device. The clock checks run without permission to set the system clock.
+
+Prepare a trusted fixture directory with an arm64 Linux kernel named kernel, a static BusyBox named busybox, Bash named bash, and matching ld-linux-aarch64.so.1, libc.so.6, libm.so.6, libgcc_s.so.1 and libtinfo.so.6. Debian bookworm arm64 packages supply these files. The run prints input hashes. Use the same verified Blood compiler, standard store, immutable RBD_BUILD_IMAGE and Cortex-A53 worker builds as the desktop Pi instructions. From this repository, with ARM_BIN and FIXTURES set to absolute paths, run the following in Bash.
+
+~~~bash
+(
+    set -euo pipefail
+    source ../rboxb-desktop/platform/arm64.sh
+    select_compiler
+    pkg=$(mktemp -d)
+    trap 'trap "" HUP INT TERM; rm -rf -- "$pkg"' EXIT
+    trap 'exit 1' HUP INT TERM
+    cp tests/driver/*.blood "$pkg/"
+    arm_link "$pkg" "$ARM_BIN/driver" driver '' payload
+)
+bash ../rboxb-desktop/platform/link.sh "$ARM_BIN" --pi --stream
+bash tests/arm_guest.sh "$ARM_BIN" "$FIXTURES"
+~~~
+
+A successful run requires ARM64_WORKER_PASS after the audio, negotiation, network worker, signed time, iWARP, RIST and four QUIC cases. The preload fixture keeps both Homa peers under send pressure through the first writable poll even when the worker recycles unrelated receive pages immediately.
+
 ## Build and verification
 
 | Former source | Lines | Replacement and checks |

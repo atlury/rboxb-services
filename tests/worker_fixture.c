@@ -347,6 +347,9 @@ ssize_t sendmsg(int fd,const struct msghdr *m,int flags) {
     }
     assert(test("homa") && fd==4 && m->msg_iovlen==1 && flags&MSG_DONTWAIT);
     if (!ready) { assert(idle_phase==1);idle_phase=2;mark('E');return again(EAGAIN); }
+    // Returning the unrelated RPC's pages can cause an immediate retry
+    // before poll. Keep the socket busy until POLLOUT advances the clock.
+    if (idle_phase==2) return again(EAGAIN);
     const struct tx *a=m->msg_control;
     if (a->id && !reply++) { mark('F');return again(EAGAIN); }
     size_t n=m->msg_iov[0].iov_len;
@@ -369,6 +372,9 @@ ssize_t recvmsg(int fd,struct msghdr *m,int flags) {
     if (returned==2) assert(a->offset[0]==0 && a->offset[1]==65536);
     if (returned==1) assert(a->offset[0]==32);
     returned=0;
+    // Accept the returned page list even on EAGAIN. Neither peer should
+    // receive a new request before its own simulated writable event.
+    if (ready && idle_phase==2) return again(EAGAIN);
     struct record r;
     ssize_t n=recvfrom(fd,&r,sizeof(r),flags,m->msg_name,&m->msg_namelen);
     if (n<0) return n;
