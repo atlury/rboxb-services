@@ -21,6 +21,27 @@ guard_driver_output() (
 )
 guard_driver_output
 select_compiler
+# This module normally links into the desktop stream peer. Compile its real
+# source with the pinned wait functions, without needing a desktop checkout.
+prepare_endpoint() {
+    local pkg=$1 repo=${RBOXB_ROOT:-$service_root/../rboxb} report
+    cp "$service_root/src/net/endpoint.blood" "$pkg/"
+    bounded 20 git --no-replace-objects -C "$repo" show "$APPLET_REV:linux/deadline_io.blood" |
+        sed '/^fn stream_write(/,$d' >"$pkg/deadline.blood"
+    cat >"$pkg/main.blood" <<'BLOOD'
+namespace rb
+const DIRECT_TCP:bool=true
+extern service Stream {
+    fn time(kind:i32,mut value:std.os.Timespec) -> i32 fails { std.os.Errno } = "clock_gettime"
+}
+fn invalid() -> std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
+fn equal(a:[u8],b:[u8]) -> bool { std.bytes.eq(a,b) }
+pub fn main() -> u8 { let _=ENDPOINT_VERIFIED; 0 }
+BLOOD
+    echo 'Package { name:"rb",entry:"rb.main",caps:[],ffi:Ffi { symbols:["clock_gettime"] } }' >"$pkg/package.blood"
+    report=$(cd "$pkg" && bounded 120 "$compiler" test)
+    [[ $report == *'passed=1 failed=0 skipped=0 refused=0'* ]] || fail_build "Incomplete endpoint test $report"
+}
 check_guard() (
     local name=$1 old=$2 new=$3 witness=$4 module=${1%%-*} worker src model pkg
     pkg=$(mktemp -d "${TMPDIR:-/tmp}/rbd-guard.XXXXXXXX")
@@ -33,7 +54,10 @@ check_guard() (
         varint|types) worker=quic ;;
         *) worker=$module ;;
     esac
-    prepare_service "$pkg" "rbd-$worker" x86_64 "${RBOXB_ROOT:-$service_root/../rboxb}"
+    if [[ $module == endpoint ]]; then prepare_endpoint "$pkg"
+    else
+        prepare_service "$pkg" "rbd-$worker" x86_64 "${RBOXB_ROOT:-$service_root/../rboxb}"
+    fi
     cd "$pkg"
     case $module in
         actions|seat|audio) src=main.blood ;;
@@ -54,7 +78,7 @@ check_guard() (
     case $module in
         actions) model=action ;;
         ipc) model=packet ;;
-        seat|audio) model=$module ;;
+        seat|audio|endpoint) model=$module ;;
         *) model=transport; src=wire.blood ;;
     esac
     model+=_counterexample'()'
@@ -64,6 +88,7 @@ check_guard() (
 )
 
 # Name, original source, replacement and expected witness.
+check_guard endpoint-retry 'code==std.os.EINTR || code==std.os.EAGAIN' 'code==std.os.EAGAIN' 7302
 check_guard actions-uuid 'i==18 || i==23' 'i==19 || i==23' 6008
 check_guard actions-mac 'i%3==2' 'i%3==1' 6005
 check_guard actions-clock 'role=="devices" && req=="sample"' 'req=="sample"' 6009

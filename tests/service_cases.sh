@@ -3,9 +3,10 @@
 # SOCK_SEQPACKET endpoint on fd 3 and keeps it across all requests for a role.
 set -euo pipefail
 umask 077
+source "$(dirname "$0")/../toolchain.sh"
 zpk() {
     local rc
-    if timeout 60 "$RBD_ROOT/rboxb/zpk" "$@" >"$RBD_TMP/z.out" 2>"$RBD_TMP/z.err" 3<&-; then
+    if bounded 60 "$RBD_ROOT/rboxb/zpk" "$@" >"$RBD_TMP/z.out" 2>"$RBD_TMP/z.err" 3<&-; then
         return
     else
         rc=$?
@@ -41,8 +42,8 @@ setup_updates() {
     rm -rf keys
 }
 file_keys() {
-    timeout 10 "$RBD_ROOT/rboxb/rb-seal" keygen File.key 3<&-
-    timeout 10 "$RBD_ROOT/rboxb/rb-seal" public File.key Peer.pub 3<&-
+    bounded 10 "$RBD_ROOT/rboxb/rb-seal" keygen File.key 3<&-
+    bounded 10 "$RBD_ROOT/rboxb/rb-seal" public File.key Peer.pub 3<&-
 }
 request() {
     "$RBD_TEST_DRIVER" request "$@" >"$RBD_TMP/reply"
@@ -159,7 +160,7 @@ storage() {
     refused repair
     cmp Volume.img "$RBD_TMP/original"
     [[ -e Repaired.img && ! Volume.img -ef Repaired.img ]]
-    timeout 30 /usr/sbin/e2fsck -fn Repaired.img 3<&-
+    bounded 30 /usr/sbin/e2fsck -fn Repaired.img 3<&-
     echo 'Exclusive ext4 creation, repair to copy, original preservation and independent check passed'
 }
 desktop() (
