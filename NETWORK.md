@@ -45,7 +45,7 @@ Keep transport state, keys, retransmission and authorization out of BPF. If meas
 
 ## Reproduce
 
-Use the development compiler built from Blood commit `11902ea066cac203fd4bf16db17514f1760ec324` with its adjacent standard store. The builder checks both digests before testing a package. Put [rboxb](https://github.com/atlury/rboxb/tree/d4dea732a3a474b2267971b749d73c7fa1a4e22c) alongside this repository. Point RBD_BLOOD_SOURCE to the unmodified [Blood source archive](https://codeload.github.com/anomalyco/blood/tar.gz/11902ea066cac203fd4bf16db17514f1760ec324) used by rboxb verification. The builder verifies the archive hash before importing the standard AES block implementation with a namespace change. The [local QUIC codecs](src/net/quic/) came from [Blood pkg/quic at 3118b9b4](https://github.com/anomalyco/blood/tree/3118b9b4f3b4dc653c4e80c7a56d32129265ff2d/pkg/quic) under the [MIT license](BLOOD-LICENSE). We kept the header, connection ID and integer code, removed unused configuration and stream types, and added shared bounds checks. A compiler assertion in the worker covers all 256 first bytes and ID lengths, 1,000 offset/length/end triples and two integer endpoints. Runtime tests exercise [integer width transitions](https://www.rfc-editor.org/rfc/rfc9000.html#section-16), every truncated width and every prefix of a sample Initial header. The TLS handshake also imports rboxb's existing signature, KEM and identity sources by Git object. It links no OpenSSL, ngtcp2, librist or RDMA library.
+Use the development compiler built from Blood commit `11902ea066cac203fd4bf16db17514f1760ec324` with its adjacent standard store. The builder checks both digests before testing a package. Put [rboxb](https://github.com/atlury/rboxb/tree/dcfff17edd3b216dfd7abe995ce2c495548a6d1e) alongside this repository. Point RBD_BLOOD_SOURCE to the unmodified [Blood source archive](https://codeload.github.com/anomalyco/blood/tar.gz/11902ea066cac203fd4bf16db17514f1760ec324) used by rboxb verification. The builder verifies the archive hash before importing the standard AES block implementation with a namespace change. The [local QUIC codecs](src/net/quic/) came from [Blood pkg/quic at 3118b9b4](https://github.com/anomalyco/blood/tree/3118b9b4f3b4dc653c4e80c7a56d32129265ff2d/pkg/quic) under the [MIT license](BLOOD-LICENSE). We kept the header, connection ID and integer code, removed unused configuration and stream types, and added shared bounds checks. A compiler assertion in the worker covers all 256 first bytes and ID lengths, 1,000 offset/length/end triples and two integer endpoints. Runtime tests exercise [integer width transitions](https://www.rfc-editor.org/rfc/rfc9000.html#section-16), every truncated width and every prefix of a sample Initial header. The TLS handshake also imports rboxb's existing signature, KEM and identity sources by Git object. It links no OpenSSL, ngtcp2, librist or RDMA library.
 
 On Linux x86-64 use the matching linker. Install the [rbd-stream test peer](https://github.com/atlury/rboxb-desktop/blob/main/platform/STREAM.md) in the same output directory. Run the tests in a disposable, isolated network namespace with loopback up. The Homa suite needs the matching kernel provider and dedicated test ports 25172 and 25173.
 
@@ -70,9 +70,24 @@ For Pi cross-builds use the [desktop Cortex-A53 build environment](https://githu
 
     bash ../rboxb-desktop/platform/services.sh bin/arm64 --network
 
-## Observed results
+## December 28 qualification
 
-These results predate the Bash and Blood conversion. The [current test map](tests/COVERAGE.md) identifies the replacement peers and the original checks. A new run is needed to publish results for these scripts.
+The Bash and Blood [test drivers](tests/COVERAGE.md) ran against service revision `2e92551` and Blood `11902ea`. All 58 worker mutations failed both checking and compilation with the expected witnesses. The isolated x86-64 Linux run included byte comparisons, half-close, desktop frames and incorrect peer refusal with iWARP, RIST and QUIC. Loss, duplicate and ordering cases exercised the QUIC and RIST recovery paths. The signed time tests included three samples and controller revocation. The AArch64 guest completed its worker suite on Linux 6.1.0-59-arm64.
+
+The network-isolated Linux 6.17.0-42-generic guest loaded the Homa module and exercised protocol 146 with the same desktop peer. Both directions, half-close and wrong-peer handling passed. A separate software iWARP test exchanged 17 bytes with an independent verbs peer over a dummy interface.
+
+| Transport | Median 128 B round trip (µs) | p95 (µs) | 256 KiB transfer (MiB/s) |
+|---|---:|---:|---:|
+| iWARP | 1934.4 | 2729.3 | 9.21 |
+| RIST | 1895.4 | 2796.3 | 6.99 |
+| QUIC | 1932.4 | 3729.7 | 3.00 |
+| Homa | 3762.0 | 9224.0 | 7.79 |
+
+These are single-run loopback measurements from emulated x86-64 guests under concurrent build load. Homa ran in a different guest. Physical adapter performance and independent protocol review remain open.
+
+## Earlier results
+
+These results predate the Bash and Blood conversion.
 
 | Test | Result |
 |---|---|
