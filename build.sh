@@ -3,7 +3,7 @@
 set -euo pipefail
 service_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 source "$service_root/toolchain.sh"
-APPLET_REV=1ed5fa56bde94f4ad0431e21340a18719db72e34
+APPLET_REV=7c03bb36e624b02300427fe9a5b83bf22cd2e9fc
 PCM='"snd_pcm_open","snd_pcm_set_params","snd_pcm_wait","snd_pcm_writei","snd_pcm_state","snd_pcm_start","snd_pcm_prepare","snd_pcm_delay","snd_pcm_drop","snd_pcm_close"'
 network_workers=(rbd-iwarp rbd-rist rbd-quic rbd-homa rbd-time)
 
