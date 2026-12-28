@@ -124,6 +124,8 @@ check_guard audio-range 0x030035u64 0x020035u64 6991
 check_guard audio-exec 0x020015u64 0x010015u64 6991
 check_guard audio-exec-at 0x010015u64 0x000015u64 6991
 check_guard iwarp-crc 2197175160u32 2197175161u32 8300
+# The one-byte input 254 selects table slot 1, outside the known frame's lookups.
+check_guard iwarp-octet 'table[n]=x' 'table[n]=if n==1 { x^1 } else { x }' 8654
 check_guard ipc-clamp 'ms>2147483647' 'ms>2147483648' 6110
 check_guard ipc '(end-t-1)/1000000' '(end-t)/1000000' 6103
 check_guard varint 'n<=available-offset' 'n<available-offset' 4600

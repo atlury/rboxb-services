@@ -45,7 +45,8 @@ _Static_assert(PR_SET_PDEATHSIG==1 && PR_SET_DUMPABLE==4 && PR_SET_SECCOMP==22 &
                offsetof(struct sock_fprog,filter)==8, "Linux LP64 process controls");
 
 _Static_assert(sizeof(struct msghdr)==56 && offsetof(struct msghdr,msg_iov)==16 &&
-               offsetof(struct msghdr,msg_flags)==48 && sizeof(struct iovec)==16 &&
+               offsetof(struct msghdr,msg_control)==32 && offsetof(struct msghdr,msg_controllen)==40 &&
+               CMSG_SPACE(sizeof(int))==24 && offsetof(struct msghdr,msg_flags)==48 && sizeof(struct iovec)==16 &&
                offsetof(struct iovec,iov_len)==8, "Linux LP64 message layout");
 _Static_assert(PROT_READ==1 && PROT_WRITE==2 && MAP_SHARED==1 && MAP_PRIVATE==2 &&
                MAP_ANONYMOUS==32, "Linux memory mapping flags");

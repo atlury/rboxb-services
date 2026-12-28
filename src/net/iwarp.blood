@@ -148,15 +148,19 @@ fn run(client:bool) needs { Io,std.os.Libc } fails { std.os.Errno } {
         }
     }
 }
-test "every one-byte CRC matches the reflected bit recurrence" {
+fn crc_counterexample()->u64 {
     for n:u64 in 0..256 {
         let data=[0u8;1];data[0]=n.to_u8()
         let v=4294967295u64^n
         for bit:u64 in 0..8 {
             if v&1==0 { v=v>>1 } else { v=(v>>1)^0x82f63b78 }
         }
-        assert checksum(data)==(v^4294967295)
+        if checksum(data)!=(v^4294967295) { return 8400+n }
     }
+    0
+}
+test "every one-byte CRC matches the reflected bit recurrence" {
+    assert crc_counterexample()==0
 }
 test "RFC 5044 figure 5 CRC including initial zero marker" {
     let b=[0u8;52]
@@ -178,6 +182,8 @@ fn counterexample()->u64 {
     let example=[0u8;52]
     let _=frame(mut example[4..],24,1)
     if checksum(example[..48])!=0x83992352 { return 8300 }
+    let crc=crc_counterexample()
+    if crc!=0 { return crc }
     let empty=[1u8;24]
     let _=frame(mut empty,0,1)
     if !valid(empty,1) { return 8250 }

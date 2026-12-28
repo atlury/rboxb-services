@@ -34,10 +34,9 @@ parallel_cases() {
     workers_init
     # Wait in the script itself so a signal sent to this PID reaches the pool.
     trap 'trap "" HUP INT TERM; workers_cancel; rm -rf -- "$RBD_TMP"' EXIT
-    trap 'exit 1' HUP INT TERM
     for mode in "$@"; do
         if (( seconds > 0 )); then
-            worker_start "$RBD_TMP" bounded "$seconds" "$RBD_TEST_DRIVER" "$op" "$mode"
+            worker_start "$RBD_TMP" bounded_child "$seconds" "$RBD_TEST_DRIVER" "$op" "$mode"
         else
             worker_start "$RBD_TMP" exec "$RBD_TEST_DRIVER" "$op" "$mode"
         fi

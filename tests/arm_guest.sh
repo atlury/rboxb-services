@@ -71,7 +71,7 @@ chmod 1777 tmp
 sha256sum "$fixtures/kernel" bin/* lib/*.so.* lib/aarch64-linux-gnu/* checks/driver checks/rbd-* tmp/libasound.so.2
 export COPYFILE_DISABLE=1
 find . | cpio -o -H newc >"$work/root.cpio"
-bounded 180 qemu-system-aarch64 -M virt,highmem=off -accel hvf -cpu host -m 768M -smp 2 \
+bounded_child 180 qemu-system-aarch64 -M virt,highmem=off -accel hvf -cpu host -m 768M -smp 2 \
     -nic none -nodefaults -nographic -serial stdio -no-reboot -kernel "$fixtures/kernel" \
     -initrd "$work/root.cpio" -append 'console=ttyAMA0 rdinit=/init quiet panic=-1' |
     tr -d '\r' | tee "$work/serial"
