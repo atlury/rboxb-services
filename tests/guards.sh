@@ -10,6 +10,7 @@ guard_driver_output() (
     trap 'rm -rf -- "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
     cd "$tmp"
+    [[ $(driver_destination "/${tmp##*/}-out") == "/${tmp##*/}-out" ]]
     mkdir dir
     ln -s dir link
     for path in dir link new/ dir/new/ missing/out -new/ -missing/out "$tmp/missing/out"; do
@@ -39,7 +40,7 @@ fn equal(a:[u8],b:[u8]) -> bool { std.bytes.eq(a,b) }
 pub fn main() -> u8 { let _=ENDPOINT_VERIFIED; 0 }
 BLOOD
     echo 'Package { name:"rb",entry:"rb.main",caps:[],ffi:Ffi { symbols:["clock_gettime"] } }' >"$pkg/package.blood"
-    report=$(cd "$pkg" && bounded 120 "$compiler" test)
+    report=$(cd "$pkg" && bounded_child 120 "$compiler" test)
     [[ $report == *'passed=1 failed=0 skipped=0 refused=0'* ]] || fail_build "Incomplete endpoint test $report"
 }
 check_guard() (

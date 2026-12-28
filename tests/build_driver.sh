@@ -14,5 +14,5 @@ trap 'exit 1' HUP INT TERM
 tmp=$(mktemp -d "${output%/*}/.driver.XXXXXXXX")
 target=${2:-x86_64-unknown-linux-gnu}
 cp "$here"/driver/*.blood "$tmp/"
-(cd "$tmp" && bounded 420 "$compiler" build --target "$target" --release --opt z -o driver) >&2
+(cd "$tmp" && bounded_child 420 "$compiler" build --target "$target" --release --opt z -o driver) >&2
 driver_publish "$tmp/driver" "$output"

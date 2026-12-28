@@ -3,7 +3,7 @@
 set -euo pipefail
 service_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 source "$service_root/toolchain.sh"
-APPLET_REV=897aec3bad983ba1cae21d988f5da62e4542bfb8
+APPLET_REV=7ce5fa7c39953a766377a679955f713bf216e7fb
 PCM='"snd_pcm_open","snd_pcm_set_params","snd_pcm_wait","snd_pcm_writei","snd_pcm_state","snd_pcm_start","snd_pcm_prepare","snd_pcm_delay","snd_pcm_drop","snd_pcm_close"'
 network_workers=(rbd-iwarp rbd-rist rbd-quic rbd-homa rbd-time)
 
@@ -72,7 +72,7 @@ stage_service() {
 prepare_service() {
     local pkg=$1 report
     stage_service "$@"
-    report=$(cd "$pkg" && bounded 120 "$compiler" test)
+    report=$(cd "$pkg" && bounded_child 120 "$compiler" test)
     printf '%s\n' "$report"
     [[ $report == *'failed=0 skipped=0 refused=0'* ]] || fail_build 'Blood tests incomplete'
 }
@@ -83,7 +83,7 @@ build_worker() (
     trap 'rm -rf -- "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
     prepare_service "$tmp" "$name" x86_64 "${3:-$service_root/../rboxb}"
-    (cd "$tmp" && bounded 420 "$compiler" build --target x86_64-unknown-linux-gnu --release --opt z -o "$name")
+    (cd "$tmp" && bounded_child 420 "$compiler" build --target x86_64-unknown-linux-gnu --release --opt z -o "$name")
     chmod 755 "$tmp/$name"
     [[ ! -d $out/$name ]] || fail_build "Invalid worker destination $name"
     mv -f "$tmp/$name" "$out/$name"

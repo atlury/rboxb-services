@@ -263,6 +263,9 @@ fn counterexample()->u64 {
         pending(0,true,false,5)!=15005 || pending(7,false,true,5)!=0 { return 5302 }
     if !addressed(0,2,0,0,52) || addressed(0,2,4,0,52) || addressed(0,2,0,1,52) ||
         addressed(0,2,0,0,68) || !addressed(2,2,4,0,68) { return 5303 }
+    let limit=4294967295u64
+    if !admissible(limit-WINDOW,limit,0,limit-1,true) || admissible(limit-WINDOW,limit,limit,limit-1,false) ||
+        !announced(limit-WINDOW,limit,limit) || announced(limit-WINDOW-1,limit,limit) { return 5309 }
     if repeat_nack(7)!=39 { return 5307 }
     if gap_report(87,20,39)!=39 || gap_report(87,50,39)!=50 || gap_report(19,20,39)!=19 { return 5308 }
     // Three missing serials span the 16-bit wrap, with one present

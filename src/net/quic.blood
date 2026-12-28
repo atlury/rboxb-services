@@ -648,6 +648,11 @@ fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {
     pump(mut c)?
 }
 fn counterexample()->u64 {
+    // A jump of exactly one bitmap width retires all earlier slots.
+    let edge=Received {}
+    let top=4611686018427387903u64
+    if !fresh(mut edge,top-64) || !fresh(mut edge,top) || fresh(mut edge,top-64) ||
+        !fresh(mut edge,top-63) || fresh(mut edge,top-63) || fresh(mut edge,top) { return 5704 }
     for credit:u64 in 1199..1202 {
         if waiting_credit(true,credit,1200) || waiting_credit(false,credit,1200)!=(credit==1199) { return 5703 }
     }
