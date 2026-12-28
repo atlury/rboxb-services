@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")" && pwd -P)
 image=sha256:cc082a4f361a2860c78b194f7fa186546e3d09e1988b8711f970425793a1c4ed
 case $# in
   0) set -- ;;
-  1) set -- -v "$(cd "$1" && pwd -P):/tools:ro" ;;
+  1) set -- -v "$(cd -- "$1" && pwd -P):/tools:ro" ;;
   *) exit 2 ;;
 esac
 docker run --pull=never --rm --network=none --read-only --cap-drop=ALL --security-opt no-new-privileges \

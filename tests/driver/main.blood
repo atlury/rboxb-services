@@ -28,6 +28,7 @@ pub fn main()->u8 needs { std.sys.Env } {
         else if op=="loss" { loss(arg) }
         else if op=="encrypted" { encrypted(arg) }
         else if op=="server-first" { quic_first(false) }
+        else if op=="quic-refusals" { quic_refusals() }
         else if op=="wrong-pin" { quic_first(true) }
         else if op=="signed-time" { signed_time() }
         else if op=="rist" { interop();pacing();peer_close() }

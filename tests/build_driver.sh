@@ -9,7 +9,7 @@ umask 077
 output=$(driver_destination "${1:-}")
 select_compiler
 tmp=
-trap 'if [[ $tmp ]]; then rm -rf -- "$tmp"; fi' EXIT
+trap 'trap "" HUP INT TERM; if [[ $tmp ]]; then rm -rf -- "$tmp"; fi' EXIT
 trap 'exit 1' HUP INT TERM
 tmp=$(mktemp -d "${output%/*}/.driver.XXXXXXXX")
 target=${2:-x86_64-unknown-linux-gnu}

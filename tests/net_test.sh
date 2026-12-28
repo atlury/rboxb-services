@@ -27,6 +27,7 @@ case ${2:-default} in
         encrypted_desktop iwarp
         encrypted_desktop rist
         provision client server other
+        "$RBD_TEST_DRIVER" quic-refusals
         "$RBD_TEST_DRIVER" transfer quic
         "$RBD_TEST_DRIVER" loss quic
         "$RBD_TEST_DRIVER" server-first

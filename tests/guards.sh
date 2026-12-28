@@ -2,12 +2,13 @@
 # Prove each refusal comes from the intended counterexample.
 set -euo pipefail
 umask 077
+trap 'exit 1' HUP INT TERM
 source "$(dirname "$0")/../build.sh"
 guard_driver_output() (
     local tmp path diagnostic status
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/rbd-output.XXXXXXXX")
     tmp=$(cd -- "$tmp" && pwd -P)
-    trap 'rm -rf -- "$tmp"' EXIT
+    trap 'trap "" HUP INT TERM; rm -rf -- "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
     cd "$tmp"
     [[ $(driver_destination "/${tmp##*/}-out") == "/${tmp##*/}-out" ]]
@@ -16,7 +17,7 @@ guard_driver_output() (
     for path in dir link new/ dir/new/ missing/out -new/ -missing/out "$tmp/missing/out"; do
         # Deliberately invalid compiler selection proves the path check runs first.
         status=0
-        diagnostic=$(bounded 5 env BLOOD_TOOLCHAIN_AUTO=1 bash "$service_root/tests/build_driver.sh" "$path" 2>&1) || status=$?
+        diagnostic=$(bounded_child 5 env BLOOD_TOOLCHAIN_AUTO=1 bash "$service_root/tests/build_driver.sh" "$path" 2>&1) || status=$?
         [[ $status == 1 && $diagnostic == *'Expected a driver file path'* ]] || fail_build "Unexpected driver destination result for $path"
     done
 )
@@ -27,7 +28,7 @@ select_compiler
 prepare_endpoint() {
     local pkg=$1 repo=${RBOXB_ROOT:-$service_root/../rboxb} report
     cp "$service_root/src/net/endpoint.blood" "$pkg/"
-    bounded 20 git --no-replace-objects -C "$repo" show "$APPLET_REV:linux/deadline_io.blood" |
+    bounded_child 20 git --no-replace-objects -C "$repo" show "$APPLET_REV:linux/deadline_io.blood" |
         sed '/^fn stream_write(/,$d' >"$pkg/deadline.blood"
     cat >"$pkg/main.blood" <<'BLOOD'
 namespace rb
@@ -46,7 +47,7 @@ BLOOD
 check_guard() (
     local name=$1 old=$2 new=$3 witness=$4 module=${1%%-*} worker src model pkg
     pkg=$(mktemp -d "${TMPDIR:-/tmp}/rbd-guard.XXXXXXXX")
-    trap 'rm -rf -- "$pkg"' EXIT
+    trap 'trap "" HUP INT TERM; rm -rf -- "$pkg"' EXIT
     trap 'exit 1' HUP INT TERM
     case $module in
         actions) worker=services ;;

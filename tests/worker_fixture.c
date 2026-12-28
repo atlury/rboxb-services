@@ -16,6 +16,10 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/time.h>
+#include <sys/uio.h>
+#include <sys/mman.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -39,6 +43,21 @@ _Static_assert(PR_SET_PDEATHSIG==1 && PR_SET_DUMPABLE==4 && PR_SET_SECCOMP==22 &
                PR_SET_NO_NEW_PRIVS==38 && sizeof(struct sock_filter)==8 &&
                offsetof(struct sock_filter,k)==4 && sizeof(struct sock_fprog)==16 &&
                offsetof(struct sock_fprog,filter)==8, "Linux LP64 process controls");
+
+_Static_assert(sizeof(struct msghdr)==56 && offsetof(struct msghdr,msg_iov)==16 &&
+               offsetof(struct msghdr,msg_flags)==48 && sizeof(struct iovec)==16 &&
+               offsetof(struct iovec,iov_len)==8, "Linux LP64 message layout");
+_Static_assert(PROT_READ==1 && PROT_WRITE==2 && MAP_SHARED==1 && MAP_PRIVATE==2 &&
+               MAP_ANONYMOUS==32, "Linux memory mapping flags");
+_Static_assert(CLOCK_REALTIME==0 && CLOCK_MONOTONIC==1 && sizeof(struct timeval)==16 &&
+               offsetof(struct timeval,tv_usec)==8, "Linux LP64 clock ABI");
+_Static_assert(S_IFMT==0170000 && S_IFCHR==0020000 && S_IFREG==0100000 &&
+               S_IFDIR==0040000 && S_IFSOCK==0140000, "Linux file types");
+// glibc implements makedev with a function rather than a constant expression.
+__attribute__((constructor)) static void check_seat_devices(void) {
+    assert(makedev(226,0)==226*256);
+    for (unsigned i=64;i<80;i++) assert(makedev(13,i)==13*256+i);
+}
 
 #define real(fn) ((__typeof__(fn)*)dlsym(RTLD_NEXT,#fn))
 static int test(const char *s) { const char *mode=getenv("FIXTURE");return mode && !strcmp(mode,s); }

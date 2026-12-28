@@ -3,7 +3,7 @@
 set -euo pipefail
 service_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 source "$service_root/toolchain.sh"
-APPLET_REV=7ce5fa7c39953a766377a679955f713bf216e7fb
+APPLET_REV=16a3863227216d9309064d43303a8b86382ba6e7
 PCM='"snd_pcm_open","snd_pcm_set_params","snd_pcm_wait","snd_pcm_writei","snd_pcm_state","snd_pcm_start","snd_pcm_prepare","snd_pcm_delay","snd_pcm_drop","snd_pcm_close"'
 network_workers=(rbd-iwarp rbd-rist rbd-quic rbd-homa rbd-time)
 
@@ -80,7 +80,7 @@ prepare_service() {
 build_worker() (
     local out=$1 name=$2 tmp
     tmp=$(mktemp -d "$out/.worker.XXXXXXXX")
-    trap 'rm -rf -- "$tmp"' EXIT
+    trap 'trap "" HUP INT TERM; rm -rf -- "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
     prepare_service "$tmp" "$name" x86_64 "${3:-$service_root/../rboxb}"
     (cd "$tmp" && bounded_child 420 "$compiler" build --target x86_64-unknown-linux-gnu --release --opt z -o "$name")
@@ -91,6 +91,7 @@ build_worker() (
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     umask 077
+    trap 'exit 1' HUP INT TERM
     if [[ ${1:-} == --network && $# == 2 ]]; then set -- "$2" --network; fi
     usage='usage: build.sh OUT [--network | --worker NAME] or build.sh --package DIR NAME ARCH REPO'
     if [[ $# == 1 && $1 == --help ]]; then echo "$usage"; exit 0; fi
