@@ -100,6 +100,7 @@ fn launch(managed:bool,op:u8) needs { Packet,Seat,std.os.Libc,std.mem.Arena } fa
     fail invalid()
 }
 fn seat_counterexample()->u64 {
+    if expected(-1)!=0 || expected(std.i32.MAX)!=0 { return 7102 }
     for i:i32 in 0..32 {
         let n=expected(i)
         if i==10 { if n!=57856 { return 7100 } }
@@ -107,6 +108,8 @@ fn seat_counterexample()->u64 {
         else if n!=0 { return 7102 }
     }
     if command(b"release")!=82 || command(b"suspend")!=83 || command(b"activate")!=65 || command(b"")!=0 { return 7103 }
+    if command(b"Activate")!=0 || command(b"activate ")!=0 || command(b"suspend\x00")!=0 ||
+        command(b"releas")!=0 || command(b"managed")!=0 || command(b"physical")!=0 { return 7104 }
     0
 }
 type SeatVerified=u64 where self==0
@@ -124,6 +127,7 @@ pub fn main() -> u8 needs { std.os.Libc,std.sys.Env } {
     }
 }
 test "one card and sixteen evdev slots" {
+    assert seat_counterexample()==0
     assert expected(9)==0 && expected(10)==57856 && expected(27)==0
     for i:i32 in 0..16 { assert expected(11+i)==3392+i.to_u64() }
 }

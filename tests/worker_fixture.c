@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/filter.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdint.h>
@@ -13,9 +14,31 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+
+// Check the literal constants and layouts used by the workers and test driver
+// against the headers of the Linux host that will run them.
+_Static_assert(O_NOCTTY==256 && O_PATH==2097152 && (O_TMPFILE&~O_DIRECTORY)==4194304 &&
+               AT_SYMLINK_FOLLOW==1024 && F_SETFD==2 && F_GETFL==3 && FD_CLOEXEC==1 &&
+               F_DUPFD_CLOEXEC==1030 && F_SETPIPE_SZ==1031, "Linux file flags");
+_Static_assert(AF_UNIX==1 && AF_INET==2 && AF_INET6==10 && SOCK_STREAM==1 && SOCK_DGRAM==2 &&
+               SOCK_SEQPACKET==5 && SOL_SOCKET==1 && SO_TYPE==3 && SO_PROTOCOL==38 && SO_DOMAIN==39 &&
+               MSG_TRUNC==32 && MSG_DONTWAIT==64 && MSG_NOSIGNAL==16384, "Linux socket constants");
+_Static_assert(sizeof(socklen_t)==4 && sizeof(struct sockaddr_storage)==128 &&
+               offsetof(struct sockaddr_un,sun_path)==2 && sizeof(struct sockaddr_in)==16 &&
+               offsetof(struct sockaddr_in,sin_addr)==4, "Linux socket layouts");
+_Static_assert(POLLIN==1 && POLLOUT==4 && POLLERR==8 && POLLHUP==16 && POLLNVAL==32 &&
+               sizeof(nfds_t)==8 && sizeof(struct pollfd)==8 && offsetof(struct pollfd,revents)==6 &&
+               sizeof(struct timespec)==16, "Linux LP64 poll and time ABI");
+_Static_assert(ESTRPIPE==86 && ECONNREFUSED==111, "Linux worker error numbers");
+_Static_assert(PR_SET_PDEATHSIG==1 && PR_SET_DUMPABLE==4 && PR_SET_SECCOMP==22 &&
+               PR_SET_NO_NEW_PRIVS==38 && sizeof(struct sock_filter)==8 &&
+               offsetof(struct sock_filter,k)==4 && sizeof(struct sock_fprog)==16 &&
+               offsetof(struct sock_fprog,filter)==8, "Linux LP64 process controls");
 
 #define real(fn) ((__typeof__(fn)*)dlsym(RTLD_NEXT,#fn))
 static int test(const char *s) { const char *mode=getenv("FIXTURE");return mode && !strcmp(mode,s); }

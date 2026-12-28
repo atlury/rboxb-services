@@ -6,11 +6,13 @@ source "$(dirname "$0")/../build.sh"
 guard_driver_output() (
     local tmp path diagnostic status
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/rbd-output.XXXXXXXX")
+    tmp=$(cd -- "$tmp" && pwd -P)
     trap 'rm -rf -- "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
-    mkdir "$tmp/dir"
-    ln -s dir "$tmp/link"
-    for path in "$tmp/dir" "$tmp/link"; do
+    cd "$tmp"
+    mkdir dir
+    ln -s dir link
+    for path in dir link new/ dir/new/ missing/out -new/ -missing/out "$tmp/missing/out"; do
         # Deliberately invalid compiler selection proves the path check runs first.
         status=0
         diagnostic=$(bounded 5 env BLOOD_TOOLCHAIN_AUTO=1 bash "$service_root/tests/build_driver.sh" "$path" 2>&1) || status=$?
@@ -63,6 +65,9 @@ check_guard() (
 
 # Name, original source, replacement and expected witness.
 check_guard actions-uuid 'i==18 || i==23' 'i==19 || i==23' 6008
+check_guard actions-mac 'i%3==2' 'i%3==1' 6005
+check_guard actions-clock 'role=="devices" && req=="sample"' 'req=="sample"' 6009
+check_guard actions-files 'role=="archives" && !files' '!files' 6010
 check_guard actions-printer 'name.len>63' 'name.len>64' 6007
 check_guard ipc-mode 'mode&3090' 'mode&18' 7225
 check_guard actions-prefix 'decimal(a[end+1..],32)' 'decimal(a[end+1..],31)' 6006
@@ -82,7 +87,9 @@ check_guard actions-image 'n<=67108864' 'n<67108864' 6003
 check_guard quic-falling 'else { t.smooth-x }' 'else { 0u64 }' 2261
 check_guard quic-backoff 'delay<TIMEOUT/2' 'delay<10000' 2262
 check_guard seat 'slot<=CARD+16' 'slot<CARD+16' 7101
+check_guard seat-command 'b"release") { 82 }' 'b"release") { 83 }' 7103
 check_guard audio 'n>=960' 'n>960' 7960
+check_guard audio-align 'n%4==0' 'n%2==0' 7962
 check_guard audio-limit 'n<=LIMIT' 'n<=LIMIT+4' 26204
 check_guard audio-arch 0x05000015u64 0x04000015u64 6992
 check_guard audio-range 0x030035u64 0x020035u64 6991

@@ -12,7 +12,7 @@ Line ranges refer to the former programs at commit `d1c4ef842ae1345b7197cb1e5a9b
 | build | 41–58 | `stage_service` reads four pinned Git objects with 20-second limits, hashes the archive, checks the unique AES namespace and stages the three codecs. |
 | build | 59–104 | `stage_service` selects network, audio, seat and action sources, target constants, service wiring, capabilities and symbol lists. |
 | build | 105–127 | `prepare_service`, `build_worker` and CLI dispatch require complete tests within 120 seconds, build within 420 seconds and publish the executable from a disposable directory. |
-| guards | 1–55 | [guards.sh](guards.sh) keeps all 47 original changes and their witnesses. Additional cases cover post-delivery refusal, poll hangup, the final offset, Homa scratch layout and the first oversized PCM frame. `guard_driver_output` checks directory and symlink-to-directory rejection before compiler selection. |
+| guards | 1–55 | [guards.sh](guards.sh) keeps all 47 original changes and their witnesses. Additional cases cover post-delivery refusal, poll hangup, the final offset, Homa scratch layout, PCM alignment and size, MAC separators, optional providers and seat commands. `guard_driver_output` rejects directories, links to directories, trailing slashes and missing parents before compiler selection, including paths beginning with a dash. |
 | guards | 56–84 | `replace_once`, `check_guard` and `refuse` require unique replacements, refusal at check and build, both diagnostics, no binary, then the exact witness under the 120-second limits. |
 | verify.sh | 1–30 | [verify.sh](../verify.sh) keeps the offline container restrictions, tool copies and role selection and builds a single test driver. |
 | README | 32–65, 85–104 | [Build instructions](../README.md) use the sibling Linux toolchain and linker with the 480-second override and invoke Bash runners. |
@@ -44,8 +44,8 @@ Line ranges refer to the former programs at commit `d1c4ef842ae1345b7197cb1e5a9b
 
 | Former worker_test lines | Replacement and checks |
 |---|---|
-| 1–46 | [worker_test.sh](worker_test.sh), `worker`, `finished`, `pair` and `config` provide the fixture, fd 15, 6-second checks, exact logs and cleanup. |
-| 47–81 | [workers.blood](driver/workers.blood) `startup_role` and `startup` cover valid role counts, interrupted IPC, USB bounds, path-only mode, a growing image with no output, and both wrong channels. |
+| 1–46 | [worker_test.sh](worker_test.sh), `worker`, `finished`, `pair` and `config` provide the fixture, fd 15, 6-second checks, exact logs and cleanup. `guard_prebuilt_driver` checks executable file selection, including a link beginning with a dash. The fixture checks file, socket, polling, process control and error constants and layouts against Linux headers. |
+| 47–81 | [workers.blood](driver/workers.blood) `startup_role` and `startup` cover valid role counts, exact replies for disabled providers and operations sent to another role, interrupted IPC, USB bounds, path-only mode, a growing image with no output, and both wrong channels. |
 | 82–115 | `startup`, `invalid_applet` and `interrupted_seat` cover every bad applet slot, both file modes, truncation, a stale packet, nonce echo and late suspension. |
 | 116–146 | `scripted_audio` checks the auto-start and recovery counts, both reset sequences, partial writes, XRUN, suspension, invalid timestamps and a late write. The runner checks staged audio constants against the local Linux headers, including with a prebuilt driver and worker. |
 | 147–200 | The launcher refuses effective or permitted clock privilege. `worker_clock` checks filled output, marker, preserved padding, exact reports, revocation, closed link and both suspended grants. |

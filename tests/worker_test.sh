@@ -13,6 +13,26 @@ for option in "$@"; do
     esac
 done
 cd "$RBD_TMP"
+guard_prebuilt_driver() (
+    local path
+    mkdir driver-check
+    cd driver-check
+    mkdir directory
+    : >data
+    mkfifo stream
+    chmod 700 stream
+    ln -s "$RBD_TEST_DRIVER" ./-driver
+    for path in directory data stream; do
+        if RBD_TEST_DRIVER=$path bash -c 'source "$1/runner.sh" "$2"' _ "$RBD_TESTS" "$RBD_ROOT" 2>failure; then
+            echo "Accepted invalid test driver $path" >&2
+            exit 1
+        fi
+        grep -Fq 'Expected an executable test driver file' failure
+    done
+    RBD_TEST_DRIVER=-driver bash -c 'source "$1/runner.sh" "$2"; [[ $RBD_TEST_DRIVER == "$3" ]]' \
+        _ "$RBD_TESTS" "$RBD_ROOT" "$RBD_TEST_DRIVER"
+)
+guard_prebuilt_driver
 printf 'ALSA_0.9 { global: snd_pcm_*; };\n' >pcm.map
 gcc -shared -fPIC -Wall -Wextra -Werror -Wl,-soname,libasound.so.2 \
     -Wl,--version-script="$RBD_TMP/pcm.map" "$RBD_TESTS/worker_fixture.c" -o libasound.so.2 -ldl

@@ -116,6 +116,7 @@ fn audio_counterexample()->u64 {
         if pcm_size(n)!=(n/4>=240 && n/4<=4800 && (n/4)*4==n) { return 7000+n }
     }
     if pcm_size(std.u64.MAX-3) { return 26205 }
+    if pcm_size(std.u64.MAX-2) || pcm_size(std.u64.MAX) { return 26206 }
     0
 }
 type AudioVerified=u64 where self==0
@@ -134,7 +135,8 @@ pub fn main()->u8 needs { std.sys.Env,std.os.Libc } {
         try { session(silent,local)?;0u8 } catch { _=>1u8 }
     }
 }
-test "lengths through the first oversized PCM frame and the largest aligned u64" {
+test "lengths through the first oversized PCM frame and near the u64 limit" {
     for n:u64 in 0..19205 { assert pcm_size(n)==(n/4>=240 && n/4<=4800 && (n/4)*4==n) }
     assert !pcm_size(std.u64.MAX-3)
+    assert !pcm_size(std.u64.MAX-2) && !pcm_size(std.u64.MAX)
 }

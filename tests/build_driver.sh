@@ -7,7 +7,13 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 source "$here/../toolchain.sh"
 [[ $# == 1 || $# == 2 ]] || fail_build 'usage: build_driver.sh OUTPUT [TARGET]'
 driver_destination() {
-    [[ -n $1 && ! -d $1 ]] || fail_build "Expected a driver file path, got '$1'"
+    local parent=.
+    if [[ $1 == */* ]]; then
+        parent=${1%/*}
+        parent=${parent:-/}
+    fi
+    [[ -n $1 && $1 != */ && ! -d $1 && -d $parent ]] ||
+        fail_build "Expected a driver file path, got '$1'"
 }
 driver_destination "$1"
 select_compiler

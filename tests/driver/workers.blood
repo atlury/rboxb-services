@@ -15,6 +15,16 @@ fn startup_role(role:str,count:u64,invalid:bool) needs { OS,std.mem.Arena } {
         send(s.a,b"unknown",6000)
         let reply=receive(s.a,4096,6000)
         assert std.bytes.starts_with(reply.view_of(),b"Error")
+        for op in ["sample","seal","unseal","sealpack","openpack"] {
+            // Exercise absent grants and wrong roles without running a provider.
+            if role=="archives" && count==4 && op!="sample" { continue }
+            let want=if role=="updates" { "Error  Review required" }
+                else if role=="devices" && op=="sample" { "Error  Local time provider unavailable." }
+                else if role=="archives" && op!="sample" { "Error  Private files disabled." }
+                else { "Error  Check the selected operation and target." }
+            send(s.a,op,6000)
+            packet(s.a,want,4097,6000)
+        }
         close(s.a)
         done(p,0,b"IW")
     }

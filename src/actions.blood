@@ -184,9 +184,18 @@ fn packages(op:str,arg:str,mut pending:str) -> str needs { std.sys.Process } {
 }
 fn invalid() -> std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
 fn image_size(n:i64)->bool { n>=0 && n<=67108864 }
+// A missing optional grant only affects requests belonging to that role.
+fn unavailable(role:str,req:str,files:bool,clock:bool)->str {
+    if role=="devices" && req=="sample" && !clock { "Error  Local time provider unavailable." }
+    else if role=="archives" && !files && (req=="seal" || req=="unseal" || req=="sealpack" || req=="openpack") {
+        "Error  Private files disabled."
+    } else { "" }
+}
 fn action_counterexample()->u64 {
     for b:u64 in 0..256 {
         if hex(b.to_u8())!=((48<=b && b<=57) || (65<=b && b<=70) || (97<=b && b<=102)) { return 6004 }
+        let first=(48<=b && b<=57) || (65<=b && b<=90) || (97<=b && b<=122)
+        if printer([b.to_u8()])!=first || printer([65u8,b.to_u8()])!=(first || b==45 || b==46 || b==95) { return 6100 }
     }
     if !address(b"0.0.0.0/0",true) || !address(b"255.1.2.3/32",true) || address(b"1.2.3.4/33",true) ||
         address(b"1.2.3",false) || address(b"1.2.3.4/1",false) || address(b"1.2.3.256",false) ||
@@ -199,6 +208,32 @@ fn action_counterexample()->u64 {
     if !identity(b"01234567-89ab-CDEF-0123-456789abcdef",false) ||
         identity(b"01234567-89ab-CDEF_0123-456789abcdef",false) ||
         identity(b"01234567-89ab-CDEF-0123-456789abcde",false) { return 6008 }
+    let uuid=[48u8;37]
+    for i in [8u64,13u64,18u64,23u64] { uuid[i]=45 }
+    if !identity(uuid[..36],false) || identity(uuid,false) { return 6011 }
+    for i:u64 in 0..36 {
+        let saved=uuid[i]
+        uuid[i]=if saved==45 { 48u8 } else { 45u8 }
+        if identity(uuid[..36],false) { return 6020+i }
+        uuid[i]=saved
+    }
+    let mac=[48u8;18]
+    for i:u64 in 0..5 { mac[3*i+2]=58 }
+    if !identity(mac[..17],true) || identity(mac[..16],true) || identity(mac,true) { return 6012 }
+    for i:u64 in 0..17 {
+        let saved=mac[i]
+        mac[i]=if saved==58 { 48u8 } else { 58u8 }
+        if identity(mac[..17],true) { return 6060+i }
+        mac[i]=saved
+    }
+    for role in ["devices","archives","drives","updates"] {
+        if (unavailable(role,"sample",false,false)!="")!=(role=="devices") ||
+            unavailable(role,"sample",false,true)!="" { return 6009 }
+        for op in ["seal","unseal","sealpack","openpack"] {
+            if (unavailable(role,op,false,false)!="")!=(role=="archives") ||
+                unavailable(role,op,true,false)!="" { return 6010 }
+        }
+    }
     if !decimal(b"2147483647",2147483647) || decimal(b"2147483648",2147483647) ||
         decimal(b"10000000000",std.u64.MAX) || decimal(b"012",255) || decimal(b"256",255) || !decimal(b"255",255) { return 6001 }
     if image_size(-1) || !image_size(0) || !image_size(67108864) || image_size(67108865) { return 6003 }
@@ -342,9 +377,8 @@ fn serve(role:str) needs { Packet,Port,std.os.Libc,std.sys.Process } fails { std
         let size=incoming(mut raw,0)?
         if size==0 { return }
         let req=std.text.from_utf8_lossy(raw[..size])
-        let reply=if req=="sample" && !clock { "Error  Local time provider unavailable." }
-            else if (req=="seal" || req=="unseal" || req=="sealpack" || req=="openpack") && !files { "Error  Private files disabled." }
-            else { dispatch(role,req,mut pending) }
+        let reason=unavailable(role,req,files,clock)
+        let reply=if reason!="" { reason } else { dispatch(role,req,mut pending) }
         if reply.starts_with("Error  ") { pending="".clone() }
         if reply.len==0 || reply.len>CAP { fail invalid() }
         outgoing(reply,now()?+5000000000)?
