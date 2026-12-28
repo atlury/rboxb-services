@@ -43,13 +43,13 @@ stage_service() {
         rbd-services|rbd-seat|rbd-audio)
             case $name in
                 rbd-services)
-                    ns=actions; caps=.Env,.Fs,.Stdio,.Process
+                    ns=actions; caps=.Env,.Fs,.Process
                     symbols='"getuid","geteuid","prctl","close_range","fcntl"' ;;
                 rbd-seat)
                     ns=seat; caps=.Env,.Fs
                     symbols='"getuid","geteuid","prctl","close_range","dup3","fexecve","getentropy"' ;;
                 rbd-audio)
-                    caps=.Env,.Stdio
+                    caps=.Env
                     symbols=$PCM',"prctl","getuid","geteuid","close_range","memchr"'
                     if [[ $arch == arm64 ]]; then audit=$((0xc00000b7)); exec_nr=221; at_nr=281
                     else audit=$((0xc000003e)); exec_nr=59; at_nr=322; fi

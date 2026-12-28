@@ -151,8 +151,11 @@ fn send(fd:i32,data:[u8],ms:u64) needs { OS,std.mem.Arena } {
     }
 }
 fn receive(fd:i32,size:u64,ms:u64)->std.bytes.Bytes needs { OS,std.mem.Arena } {
+    receive_until(fd,size,deadline(ms))
+}
+fn receive_until(fd:i32,size:u64,end:u64)->std.bytes.Bytes needs { OS,std.mem.Arena } {
     let data=std.bytes.Bytes.zeroed(size)
-    ready(fd,false,deadline(ms))
+    ready(fd,false,end)
     let n=OS.recv(fd,mut data.slice_mut(0,size),64)
     assert n>=0
     data.truncate(n.to_u64())
@@ -181,8 +184,9 @@ fn expect(fd:i32,want:[u8],ms:u64) needs { OS,std.mem.Arena } {
 fn eof(fd:i32,ms:u64) needs { OS,std.mem.Arena } { packet(fd,b"",1,ms) }
 fn drain(fd:i32,size:u64,ms:u64)->std.bytes.Bytes needs { OS,std.mem.Arena } {
     let result=std.bytes.Bytes.new()
+    let end=deadline(ms)
     loop {
-        let data=receive(fd,size,ms)
+        let data=receive_until(fd,size,end)
         if data.is_empty() { return result }
         result.push_bytes(data.view_of())
     }
