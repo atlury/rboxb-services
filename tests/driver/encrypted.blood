@@ -6,6 +6,9 @@ fn stream_peer(fd:i32,role:str,other:str,mode:str)->DesktopPeer needs { OS,std.m
     let input=pipe_pair()
     let output=pipe_pair()
     let err=pipe_pair()
+    // Request one page to exercise backpressure with the three frames
+    // even on hosts with a larger default pipe capacity (F_SETPIPE_SZ).
+    assert OS.ctl(if role=="view" { output.a } else { input.b },1031,4096)>=4096
     let seed=open("$role.seed",0)
     let pin=open("$other.pub",0)
     let child=launch("stream",role,mode,[seed,pin,-1i32,-1i32,fd],input.a,output.b,err.b)
@@ -19,35 +22,46 @@ fn pipe_read(mut fd:i32,mut out:std.bytes.Bytes) needs { OS,std.mem.Arena } {
     if n==0 { close(fd);fd= -1 }
     else { out.push_bytes(chunk[..n.to_u64()]) }
 }
-// Drain stdout and diagnostics while writing at most PIPE_BUF at a time.
-// Wrong-pin refusal may close stdin early. Still check both exit statuses.
-fn communicate(peer:DesktopPeer,data:[u8],code:i32)->std.bytes.Bytes needs { OS,std.mem.Arena } {
+// Pump both children under one deadline. A full viewer pipe can stall the
+// host before it consumes the last frame. Limit each write to PIPE_BUF.
+fn communicate(host:DesktopPeer,viewer:DesktopPeer,data:[u8],code:i32)->std.bytes.Bytes needs { OS,std.mem.Arena } {
     let end=deadline(10000)
-    let input=peer.input
-    let output=peer.output
-    let err=peer.err
+    close(viewer.input)
+    let input=host.input
+    let output=viewer.output
+    let other=host.output
+    let host_err=host.err
+    let view_err=viewer.err
     let at=0u64
     let out=std.bytes.Bytes.new()
+    let host_out=std.bytes.Bytes.new()
     let log=std.bytes.Bytes.new()
-    while input>=0 || output>=0 || err>=0 {
+    loop {
         if input>=0 && at==data.len { close(input);input= -1 }
-        if input<0 && output<0 && err<0 { break }
-        let fds=watches(input,output,err)
+        if input<0 && output<0 && other<0 && host_err<0 && view_err<0 { break }
+        let fds=watches(input,output,other)
         fds.a.events=4
+        fds.d.fd=host_err
+        fds.e.fd=view_err
         let ms=remaining(end)
-        assert ms>0 && OS.poll(mut fds,3,ms)>0
+        assert ms>0 && OS.poll(mut fds,5,ms)>0
         if fds.a.ready!=0 {
             let n=OS.write(input,data[at..std.num.min(at+4096,data.len)])
+            // A wrong pin can close the host's input early.
             if n<=0 { assert code==1;close(input);input= -1 }
             else { at+=n.to_u64() }
         }
         if fds.b.ready!=0 { pipe_read(mut output,mut out) }
-        if fds.c.ready!=0 { pipe_read(mut err,mut log) }
+        if fds.c.ready!=0 { pipe_read(mut other,mut host_out) }
+        if fds.d.ready!=0 { pipe_read(mut host_err,mut log) }
+        if fds.e.ready!=0 { pipe_read(mut view_err,mut log) }
     }
-    let ms=remaining(end)
-    assert ms>0
-    let status=status_of(peer.child,ms.to_u64())
-    if status!=code*256 { write_all(2,log.view_of());assert false }
+    for child in [host.child,viewer.child] {
+        let ms=remaining(end)
+        assert ms>0
+        let status=status_of(child,ms.to_u64())
+        if status!=code*256 { write_all(2,log.view_of());assert false }
+    }
     out
 }
 fn encrypted(name:str) needs { OS,std.mem.Arena } {
@@ -64,8 +78,7 @@ fn encrypted(name:str) needs { OS,std.mem.Arena } {
         let host=stream_peer(s.b,"host","view","private")
         let code=if wrong { 1i32 } else { 0i32 }
         let old=OS.signal(13,1)
-        let _=communicate(host,data.view_of(),code)
-        let got=communicate(viewer,b"",code)
+        let got=communicate(host,viewer,data.view_of(),code)
         let _=OS.signal(13,old)
         if wrong { assert got.is_empty() }
         else { assert std.bytes.eq(got.view_of(),data.view_of()) }

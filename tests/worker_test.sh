@@ -42,6 +42,10 @@ _Static_assert(STAGED_EXEC == SYS_execve && STAGED_EXEC_AT == SYS_execveat, "exe
 ABI
     )
     if [[ ! -e $RBD_AUDIO ]]; then
+        if [[ $(uname -m) != x86_64 ]]; then
+            echo 'Supply a prebuilt rbd-audio for this worker architecture' >&2
+            exit 1
+        fi
         # Link just this disposable test binary against the scripted PCM provider.
         cat >clang <<'WRAPPER'
 #!/bin/bash

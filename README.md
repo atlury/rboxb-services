@@ -25,7 +25,7 @@ Signed updates use the existing ML-DSA-65 verifier. Signing and distribution of 
 
 ## Build and check
 
-On macOS, make sure `sha256sum` and GNU `timeout` or `gtimeout` are on PATH. The toolchain verifies both the compiler and the adjacent standard store before staging workers.
+On macOS, make sure `sha256sum` and GNU `timeout` or `gtimeout` are on PATH. Compiler selection checks the supported host, compiler and adjacent standard store. A test host can stage target declarations from the local sources without selecting a compiler.
 
 The [verification record](RESULTS.txt) lists the Linux x86-64 and ARM64 worker hashes and the checks run on each target. It covers the worker and fixture revisions named in that record.
 
@@ -96,3 +96,7 @@ The desktop's pinned ARM64 builder builds these workers alongside rbd-services. 
 
 
 On an isolated Linux x86-64 builder use **bash tests/worker_test.sh bin --audio** to test partial writes, underruns, suspension, reset before playback and invalid timestamps with a scripted PCM implementation. If the directory lacks rbd-audio the test builds a temporary worker against this fixture with the pinned compiler and Clang. The test fixture is never linked into a release.
+
+On Linux ARM64, provide the matching prebuilt driver in `RBD_TEST_DRIVER` and put the ARM64 rbd-services, rbd-seat and rbd-audio executables in the supplied directory. The same command uses GCC for the scripted fixture and for checking the staged architecture and syscall constants against the target headers. Blood is needed only on the builder.
+
+The [audio model](src/audio.blood) checks every packet length through 19,204 bytes, including the first oversized whole frame, and the largest four-byte-aligned unsigned 64-bit length. The [audio-limit guard](tests/guards.sh) raises the upper bound by one frame and expects counterexample 26,204.

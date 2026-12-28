@@ -11,7 +11,7 @@ struct Status { value:i32=0 }
 @derive(Copy)
 struct Watch { fd:i32,events:i16=1,ready:i16=0 }
 @repr(C)
-struct Poll { a:Watch,b:Watch,c:Watch }
+struct Poll { a:Watch,b:Watch,c:Watch,d:Watch=Watch { fd: -1 },e:Watch=Watch { fd: -1 } }
 @repr(C)
 struct Address { family:u16=2,port:u16=0,host:u32=0x0100007f,pad:u64=0 }
 @repr(C)

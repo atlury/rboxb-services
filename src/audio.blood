@@ -110,9 +110,12 @@ fn audio_counterexample()->u64 {
         if filter_result(ins,AUDIT,nr)!=(if deny { 0x50001u64 } else { 0x7fff0000u64 }) { return 6991 }
         if filter_result(ins,AUDIT^1,nr)!=0x50001 { return 6992 }
     }
-    for n:u64 in 0..19202 {
+    // Include the first oversized whole frame. An unaligned packet
+    // would also fail the independent alignment check.
+    for n:u64 in 0..19205 {
         if pcm_size(n)!=(n/4>=240 && n/4<=4800 && (n/4)*4==n) { return 7000+n }
     }
+    if pcm_size(std.u64.MAX-3) { return 26205 }
     0
 }
 type AudioVerified=u64 where self==0
@@ -131,6 +134,7 @@ pub fn main()->u8 needs { std.sys.Env,std.os.Libc } {
         try { session(silent,local)?;0u8 } catch { _=>1u8 }
     }
 }
-test "every length through the largest PCM packet plus one" {
-    for n:u64 in 0..19202 { assert pcm_size(n)==(n/4>=240 && n/4<=4800 && (n/4)*4==n) }
+test "lengths through the first oversized PCM frame and the largest aligned u64" {
+    for n:u64 in 0..19205 { assert pcm_size(n)==(n/4>=240 && n/4<=4800 && (n/4)*4==n) }
+    assert !pcm_size(std.u64.MAX-3)
 }

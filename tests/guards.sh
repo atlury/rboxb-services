@@ -3,6 +3,21 @@
 set -euo pipefail
 umask 077
 source "$(dirname "$0")/../build.sh"
+guard_driver_output() (
+    local tmp path diagnostic status
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/rbd-output.XXXXXXXX")
+    trap 'rm -rf -- "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    mkdir "$tmp/dir"
+    ln -s dir "$tmp/link"
+    for path in "$tmp/dir" "$tmp/link"; do
+        # Deliberately invalid compiler selection proves the path check runs first.
+        status=0
+        diagnostic=$(bounded 5 env BLOOD_TOOLCHAIN_AUTO=1 bash "$service_root/tests/build_driver.sh" "$path" 2>&1) || status=$?
+        [[ $status == 1 && $diagnostic == *'Expected a driver file path'* ]] || fail_build "Unexpected driver destination result for $path"
+    done
+)
+guard_driver_output
 select_compiler
 check_guard() (
     local name=$1 old=$2 new=$3 witness=$4 module=${1%%-*} worker src model pkg
@@ -68,6 +83,7 @@ check_guard quic-falling 'else { t.smooth-x }' 'else { 0u64 }' 2261
 check_guard quic-backoff 'delay<TIMEOUT/2' 'delay<10000' 2262
 check_guard seat 'slot<=CARD+16' 'slot<CARD+16' 7101
 check_guard audio 'n>=960' 'n>960' 7960
+check_guard audio-limit 'n<=LIMIT' 'n<=LIMIT+4' 26204
 check_guard audio-arch 0x05000015u64 0x04000015u64 6992
 check_guard audio-range 0x030035u64 0x020035u64 6991
 check_guard audio-exec 0x020015u64 0x010015u64 6991

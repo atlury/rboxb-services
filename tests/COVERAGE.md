@@ -8,11 +8,11 @@ Line ranges refer to the former programs at commit `d1c4ef842ae1345b7197cb1e5a9b
 
 | Former source | Lines | Replacement and checks |
 |---|---|---|
-| build | 1–40 | [build.sh](../build.sh) and [toolchain.sh](../toolchain.sh) select the pinned compiler and reject a mismatched binary, store or links. |
+| build | 1–40 | [build.sh](../build.sh) and [toolchain.sh](../toolchain.sh) validate the host when selecting the pinned compiler and reject a mismatched binary, store or links. Prebuilt ARM64 runners can stage target constants. |
 | build | 41–58 | `stage_service` reads four pinned Git objects with 20-second limits, hashes the archive, checks the unique AES namespace and stages the three codecs. |
 | build | 59–104 | `stage_service` selects network, audio, seat and action sources, target constants, service wiring, capabilities and symbol lists. |
 | build | 105–127 | `prepare_service`, `build_worker` and CLI dispatch require complete tests within 120 seconds, build within 420 seconds and publish the executable from a disposable directory. |
-| guards | 1–55 | [guards.sh](guards.sh) keeps all 47 original changes and their witnesses. Additional cases cover post-delivery refusal, poll hangup, the final offset and Homa scratch layout. |
+| guards | 1–55 | [guards.sh](guards.sh) keeps all 47 original changes and their witnesses. Additional cases cover post-delivery refusal, poll hangup, the final offset, Homa scratch layout and the first oversized PCM frame. `guard_driver_output` checks directory and symlink-to-directory rejection before compiler selection. |
 | guards | 56–84 | `replace_once`, `check_guard` and `refuse` require unique replacements, refusal at check and build, both diagnostics, no binary, then the exact witness under the 120-second limits. |
 | verify.sh | 1–30 | [verify.sh](../verify.sh) keeps the offline container restrictions, tool copies and role selection and builds a single test driver. |
 | README | 32–65, 85–104 | [Build instructions](../README.md) use the sibling Linux toolchain and linker with the 480-second override and invoke Bash runners. |
@@ -47,7 +47,7 @@ Line ranges refer to the former programs at commit `d1c4ef842ae1345b7197cb1e5a9b
 | 1–46 | [worker_test.sh](worker_test.sh), `worker`, `finished`, `pair` and `config` provide the fixture, fd 15, 6-second checks, exact logs and cleanup. |
 | 47–81 | [workers.blood](driver/workers.blood) `startup_role` and `startup` cover valid role counts, interrupted IPC, USB bounds, path-only mode, a growing image with no output, and both wrong channels. |
 | 82–115 | `startup`, `invalid_applet` and `interrupted_seat` cover every bad applet slot, both file modes, truncation, a stale packet, nonce echo and late suspension. |
-| 116–146 | `scripted_audio` checks the auto-start and recovery counts, both reset sequences, partial writes, XRUN, suspension, invalid timestamps and a late write. |
+| 116–146 | `scripted_audio` checks the auto-start and recovery counts, both reset sequences, partial writes, XRUN, suspension, invalid timestamps and a late write. The runner checks staged audio constants against the local Linux headers, including with a prebuilt driver and worker. |
 | 147–200 | The launcher refuses effective or permitted clock privilege. `worker_clock` checks filled output, marker, preserved padding, exact reports, revocation, closed link and both suspended grants. |
 | 201–255 | `iwarp_worker`, `rist_shutdown` and `udp_shutdown` test both half-closes, linger, early and late refusal, lost report, QUIC queue pressure and final ACK. |
 | 256–289 | `iwarp_worker` and `homa_fixture` check late negotiation, both invalid ports, 64-port search, peer records, crossed payloads and both page-return logs. |
@@ -63,7 +63,7 @@ Line ranges refer to the former programs at commit `d1c4ef842ae1345b7197cb1e5a9b
 | net_test | 64–97 | [bench.blood](driver/bench.blood) `benchmark` verifies all echoes and bulk bytes, excludes one warmup each, and emits the same JSON metrics over 50 round trips and five transfers. |
 | net_test | 98–122 | `iwarp` and `iwarp_invalid` check the request, incomplete reply, bad CRC and both out-of-range lengths without data or EOF. |
 | net_test | 123–165 | `loss_relay` and `loss` drop first, burst, later and FIN packets, hold and duplicate a packet and require all three RIST observations. |
-| net_test | 166–194 | [encrypted.blood](driver/encrypted.blood) `encrypted` and `communicate` use fd 7, three exact frames, both pins, matching host and viewer exit codes, output equality and 10-second limits. |
+| net_test | 166–194 | [encrypted.blood](driver/encrypted.blood) `encrypted` and `communicate` use fd 7, three exact frames, both pins, matching host and viewer exit codes and output equality. A single 10-second deadline covers both peers. The fixture requests one-page pipes and drains both peers while writing host input. |
 | net_test | 195–225 | `provision`, `pins`, `links` and `homa_peer` check 5-second identities, sequenced key grants, protocol 146 and ports 25172/25173. |
 | net_test | 226–262 | `loss_relay` and `loss` require a lost 1200-byte Initial, both damaged levels, duplication and a 2-second relay join. |
 | net_test | 263–311 | `partial_record`, `wrong_links` and `quic_first` check single and coalesced cutoffs at 14–18 seconds, all four wrong links and server-first data. |
