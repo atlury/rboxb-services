@@ -55,8 +55,12 @@ int main(int argc,char **argv) {
     assert(!close_range(3,31,0));
     assert(dup2(control,CONTROL)==CONTROL);
     close(control);
-    assert(dup2(open(".",O_PATH|O_DIRECTORY),INPUT_DIR)==INPUT_DIR);
-    assert(dup2(open("card",O_CREAT|O_RDWR,0600),SEAT_CARD)==SEAT_CARD);
+    int directory=open(".",O_PATH|O_DIRECTORY);
+    assert(directory>=0 && dup2(directory,INPUT_DIR)==INPUT_DIR);
+    close(directory);
+    int card=open("card",O_CREAT|O_RDWR,0600);
+    assert(card>=0 && dup2(card,SEAT_CARD)==SEAT_CARD);
+    close(card);
     assert(!setenv("RBD_MANAGED_SEAT","1",1));
     assert(!seat_inherit() && managed && !active);
     for (int i=4;i<11;i++) if (i==4 || i==9 || i==10) assert(fcntl(i,F_GETFD)&FD_CLOEXEC);

@@ -6,10 +6,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <signal.h>
 #include <sys/timex.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +20,7 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <sys/uio.h>
 #include <sys/mman.h>
 #include <sys/un.h>
@@ -28,10 +31,12 @@
 // against the headers of the Linux host that will run them.
 _Static_assert(O_NOCTTY==256 && O_PATH==2097152 && (O_TMPFILE&~O_DIRECTORY)==4194304 &&
                AT_SYMLINK_FOLLOW==1024 && F_SETFD==2 && F_GETFL==3 && FD_CLOEXEC==1 &&
+               F_SETFL==4 && O_NONBLOCK==2048 && O_CREAT==64 && O_TRUNC==512 && O_CLOEXEC==524288 &&
                F_DUPFD_CLOEXEC==1030 && F_SETPIPE_SZ==1031, "Linux file flags");
 _Static_assert(AF_UNIX==1 && AF_INET==2 && AF_INET6==10 && SOCK_STREAM==1 && SOCK_DGRAM==2 &&
                SOCK_SEQPACKET==5 && SOL_SOCKET==1 && SO_TYPE==3 && SO_PROTOCOL==38 && SO_DOMAIN==39 &&
                MSG_TRUNC==32 && MSG_DONTWAIT==64 && MSG_NOSIGNAL==16384, "Linux socket constants");
+_Static_assert(SO_SNDBUF==7 && SIGPIPE==13 && WNOHANG==1 && SHUT_WR==1, "Linux worker shutdown ABI");
 _Static_assert(sizeof(socklen_t)==4 && sizeof(struct sockaddr_storage)==128 &&
                offsetof(struct sockaddr_un,sun_path)==2 && sizeof(struct sockaddr_in)==16 &&
                offsetof(struct sockaddr_in,sin_addr)==4, "Linux socket layouts");
@@ -43,14 +48,18 @@ _Static_assert(PR_SET_PDEATHSIG==1 && PR_SET_DUMPABLE==4 && PR_SET_SECCOMP==22 &
                PR_SET_NO_NEW_PRIVS==38 && sizeof(struct sock_filter)==8 &&
                offsetof(struct sock_filter,k)==4 && sizeof(struct sock_fprog)==16 &&
                offsetof(struct sock_fprog,filter)==8, "Linux LP64 process controls");
+_Static_assert(SECCOMP_RET_KILL_PROCESS==0x80000000U && SECCOMP_RET_ALLOW==0x7fff0000U &&
+               BPF_ABS==0x20 && BPF_JMP==0x05 && BPF_JEQ==0x10 && BPF_RET==0x06 &&
+               BPF_K==0, "Linux seccomp filter constants");
 
 _Static_assert(sizeof(struct msghdr)==56 && offsetof(struct msghdr,msg_iov)==16 &&
+               offsetof(struct msghdr,msg_namelen)==8 && offsetof(struct msghdr,msg_iovlen)==24 &&
                offsetof(struct msghdr,msg_control)==32 && offsetof(struct msghdr,msg_controllen)==40 &&
                CMSG_SPACE(sizeof(int))==24 && offsetof(struct msghdr,msg_flags)==48 && sizeof(struct iovec)==16 &&
                offsetof(struct iovec,iov_len)==8, "Linux LP64 message layout");
 _Static_assert(PROT_READ==1 && PROT_WRITE==2 && MAP_SHARED==1 && MAP_PRIVATE==2 &&
                MAP_ANONYMOUS==32, "Linux memory mapping flags");
-_Static_assert(CLOCK_REALTIME==0 && CLOCK_MONOTONIC==1 && sizeof(struct timeval)==16 &&
+_Static_assert(CLOCK_REALTIME==0 && CLOCK_MONOTONIC==1 && CLOCK_BOOTTIME==7 && sizeof(struct timeval)==16 &&
                offsetof(struct timeval,tv_usec)==8, "Linux LP64 clock ABI");
 _Static_assert(S_IFMT==0170000 && S_IFCHR==0020000 && S_IFREG==0100000 &&
                S_IFDIR==0040000 && S_IFSOCK==0140000, "Linux file types");

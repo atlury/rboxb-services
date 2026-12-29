@@ -8,7 +8,7 @@ RBD_TESTS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 source "$RBD_TESTS/../toolchain.sh"
 RBD_ROOT=$(cd -- "$1" && pwd -P)
 RBD_TMP=$(mktemp -d "${TMPDIR:-/tmp}/rbd-test.XXXXXXXX")
-RBD_TMP=$(cd "$RBD_TMP" && pwd -P)
+RBD_TMP=$(cd -- "$RBD_TMP" && pwd -P)
 trap 'trap "" HUP INT TERM; rm -rf -- "$RBD_TMP"' EXIT
 trap 'exit 1' HUP INT TERM
 RBD_SEAT=$RBD_ROOT/rbd-seat

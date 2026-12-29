@@ -5,13 +5,13 @@ umask 077
 trap 'exit 1' HUP INT TERM
 source "$(dirname "$0")/../build.sh"
 guard_driver_output() (
-    local tmp path diagnostic status
+    local path diagnostic status
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/rbd-output.XXXXXXXX")
     tmp=$(cd -- "$tmp" && pwd -P)
     trap 'trap "" HUP INT TERM; rm -rf -- "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
     cd "$tmp"
-    [[ $(driver_destination "/${tmp##*/}-out") == "/${tmp##*/}-out" ]]
+    [[ $(driver_destination "/${tmp##*/}-out") == "/${tmp##*/}-out" ]] || fail_build 'Root destination changed'
     mkdir dir
     ln -s dir link
     for path in dir link new/ dir/new/ missing/out -new/ -missing/out "$tmp/missing/out"; do

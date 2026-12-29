@@ -4,6 +4,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 source "$here/../toolchain.sh"
+require_release_bash "$0" "$@"
 [[ $# == 1 || $# == 2 ]] || fail_build 'usage: build_driver.sh OUTPUT [TARGET]'
 umask 077
 output=$(driver_destination "${1:-}")

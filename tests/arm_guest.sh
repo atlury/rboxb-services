@@ -4,6 +4,7 @@ set -euo pipefail
 umask 077
 suite=$(cd "$(dirname "$0")" && pwd -P)
 source "$suite/../toolchain.sh"
+require_release_bash "$0" "$@"
 [[ $# == 2 && $(uname -sm) == 'Darwin arm64' ]] || fail_build 'Usage on Apple silicon is arm_guest.sh BIN FIXTURES'
 [[ ${RBD_BUILD_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]] || fail_build 'Set RBD_BUILD_IMAGE to the pinned AArch64 cross-builder'
 bin=$(cd -- "$1" && pwd -P)
@@ -11,9 +12,9 @@ fixtures=$(cd -- "$2" && pwd -P)
 work=$(mktemp -d)
 trap 'trap "" HUP INT TERM; rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
-work=$(cd "$work" && pwd -P)
+work=$(cd -- "$work" && pwd -P)
 mkdir -p "$work/root"/{checks,bin,lib/aarch64-linux-gnu,proc,dev,sys,tmp,usr/bin,etc}
-cd "$work/root"
+cd -- "$work/root"
 cp -L "$fixtures"/{busybox,bash} bin/
 cp -L "$fixtures/ld-linux-aarch64.so.1" lib/
 cp -L "$fixtures"/{libc.so.6,libgcc_s.so.1,libm.so.6,libtinfo.so.6} lib/aarch64-linux-gnu/
