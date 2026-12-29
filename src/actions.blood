@@ -153,11 +153,13 @@ fn packages(op:str,arg:str,mut pending:str) -> str needs { std.sys.Process } {
     let action=if op=="review" { "upgrade" } else { "rollback" }
     let apply=op=="apply" && pending!="" && arg==pending
     pending="".clone()
+    let approval="".clone()
     if !apply && (arg!="" || op!="review" && op!="restore" && op!="audit") { return "Error  Review required" }
     if apply {
         let parts=std.text.split(arg," ")
         if parts.len()!=2 { return "Error  Invalid approval" }
         action=parts[0].clone()
+        approval=parts[1].clone()
     }
     let cmd=std.sys.command("/proc/self/fd/4")
     std.sys.timeout(mut cmd,90000000000)
@@ -170,7 +172,7 @@ fn packages(op:str,arg:str,mut pending:str) -> str needs { std.sys.Process } {
         return execute(cmd,op)
     }
     if apply {
-        std.sys.arg(mut cmd,"--approve");std.sys.arg(mut cmd,std.text.split(arg," ")[1])
+        std.sys.arg(mut cmd,"--approve");std.sys.arg(mut cmd,approval)
     } else { std.sys.arg(mut cmd,"--review") }
     std.sys.arg(mut cmd,action)
     let report=execute(cmd,op)

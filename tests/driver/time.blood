@@ -1,9 +1,11 @@
 namespace driver
 
-fn reject_blank(grant:str) needs { OS,std.mem.Arena } {
+fn reject_blank(grant:str,prefix:bool) needs { OS,std.mem.Arena } {
     let local=pair(1)
     let net=tcp()
-    let key=std.bytes.Bytes.zeroed(1952)
+    let key=std.bytes.Bytes.new()
+    if prefix { for i:u64 in 1..33 { key.push_byte(i.to_u8()) } }
+    key.resize(1952,0)
     key.push_str(grant)
     let p=start("time","client",[local.b,net.a,config(key.view_of())])
     exited(p,1,4000)
@@ -45,7 +47,10 @@ fn exchange(wrong:bool,replay:[u8],grant:str)->std.bytes.Bytes needs { OS,std.me
     raw
 }
 fn signed_time() needs { OS,std.mem.Arena } {
-    for token in ["","ADVANCE1","SLEW0001","WATCH001"] { reject_blank(token) }
+    for token in ["","ADVANCE1","SLEW0001","WATCH001"] {
+        reject_blank(token,false)
+        reject_blank(token,true)
+    }
     let old=exchange(false,b"","")
     let _=exchange(true,b"","")
     let _=exchange(false,old.view_of(),"")

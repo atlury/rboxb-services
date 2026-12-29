@@ -100,5 +100,5 @@ A successful run requires ARM64_WORKER_PASS after the audio, negotiation, networ
 | quic_test | 85–134 | `reordered_window` delays the opener, grows the window through seven segments, reverses and duplicates a flight and checks the 7700-byte prefix. |
 | quic_test | 135–172 | `reordered_window` and [quic_test.sh](quic_test.sh) check the remaining 8800 bytes, two or three retries, one or three 34-byte ACKs and the final bytes under the 12-second relay deadline. |
 | time_test | 1–43 | [time.blood](driver/time.blood) `exchange` checks the 40-byte nonce, 3357-byte signed response, 24-byte report, real-time bounds, two-second interval and 4-second exits. |
-| time_test | 44–61 | `reject_blank` and `signed_time` reject four blank grants before output and test good, wrong, replayed and backward-step cases. |
+| time_test | 44–61 | `reject_blank` and `signed_time` reject blank and prefix-only pins for all four grant modes before output and test good, wrong, replayed and backward-step cases. |
 | time_test | 62–75 | `signed_time` checks three increasing signed samples, 1.99-second cadence, both live children, control loss and both refusals within 3 seconds. |

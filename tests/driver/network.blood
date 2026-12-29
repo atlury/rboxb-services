@@ -112,10 +112,14 @@ fn quic_refusals() needs { OS,std.mem.Arena } {
     let pub=file("client.pub")
     let other=file("server.pub")
     assert pub.len()==1952 && other.len()==1952
-    for i:u64 in 0..3 {
+    for i:u64 in 0..4 {
         let keys=if i==1 { std.bytes.Bytes.zeroed(32) } else { file("client.seed") }
         if i==0 { keys.resize(1984,0) }
         else if i==1 { keys.push_bytes(other.view_of()) }
+        else if i==3 {
+            for k:u64 in 1..33 { keys.push_byte(k.to_u8()) }
+            keys.resize(1984,0)
+        }
         else { keys.push_bytes(pub.view_of()) }
         assert keys.len()==1984
         let local=pair(1)
@@ -125,7 +129,7 @@ fn quic_refusals() needs { OS,std.mem.Arena } {
         eof(local.a,3000)
         close(local.a); close(net.b)
     }
-    say("quic blank pin, blank seed and self pin refused")
+    say("quic blank pin, prefix-only pin, blank seed and self pin refused")
 }
 fn quic_first(wrong:bool) needs { OS,std.mem.Arena } {
     let s=session("quic",links("quic",wrong))
