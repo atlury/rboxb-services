@@ -32,6 +32,11 @@ fn advance(utc:u64,end:u64,start:u64,finish:u64) needs { Io,Clock } fails { std.
     let _=Clock.step(0,mut ts)?
 }
 const MAX_RTT:u64=2000
+const WATCH_PERIOD:u64=60000
+const WARM_PERIOD:u64=2000
+// Server idle starts at the reply. The client may still need the rest of
+// this exchange, a local write, its pause and part of the next exchange.
+const WATCH_IDLE:u64=WATCH_PERIOD+TIMEOUT+2*MAX_RTT+1000
 const BOOTTIME:i32=7
 fn invalid()->std.os.Errno { bad() }
 fn stamp(clock:i32)->u64 needs { Io } fails { std.os.Errno } {
@@ -128,7 +133,7 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
             for i:u64 in 0..3309 { data[48+i]=sig[i] }
             transfer(NET,mut data,true,end)?
             if n==32 { return }
-            pause(false,75000)?
+            pause(false,WATCH_IDLE)?
         }
     }
     let config=[0u8;1960]
@@ -186,11 +191,15 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
         put(mut report,0,utc,8);put(mut report,8,start,8);put(mut report,16,finish,8)
         transfer(LOCAL,mut report,true,now()?+TIMEOUT)?
         if !monitor { return }
-        pause(true,if warm>0 { 2000 } else { 60000 })?
+        pause(true,if warm>0 { WARM_PERIOD } else { WATCH_PERIOD })?
         if warm>0 { warm-=1 }
     }
 }
 fn counterexample()->u64 {
+    for period in [WARM_PERIOD,WATCH_PERIOD] {
+        if period<1000 || WATCH_IDLE<=MAX_RTT+TIMEOUT+period+MAX_RTT { return 2042 }
+    }
+    if WATCH_IDLE!=80000 || WARM_PERIOD!=2000 || WATCH_PERIOD!=60000 { return 2043 }
     for i:u64 in 0..27 {
         let x=i.to_i64()
         let a=x%3-1;let b=(x/3)%3-1;let c=x/9-1

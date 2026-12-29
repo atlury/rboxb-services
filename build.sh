@@ -4,7 +4,7 @@ set -euo pipefail
 service_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 source "$service_root/toolchain.sh"
 require_release_bash "$0" "$@"
-APPLET_REV=d78101e3b0431b18ff30246ac7a4a2e7b9e912ca
+APPLET_REV=ea22a83ea53a06ce44c9d2830b0d3b0b236ca1d3
 PCM='"snd_pcm_open","snd_pcm_set_params","snd_pcm_wait","snd_pcm_writei","snd_pcm_state","snd_pcm_start","snd_pcm_prepare","snd_pcm_delay","snd_pcm_drop","snd_pcm_close"'
 network_workers=(rbd-iwarp rbd-rist rbd-quic rbd-homa rbd-time)
 
