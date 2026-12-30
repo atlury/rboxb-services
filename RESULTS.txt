@@ -44,7 +44,16 @@ descriptor-pinned test provider under both filters. Managed input
 and hotplug checks passed with simulated devices.
 
 Storage, archive, file sealing, clock and signed package checks passed
-using the existing 52b62023 test applets. PCM, Homa, signed time, iWARP,
-RIST and QUIC worker suites passed, including desktop loopback
-transfers. Homa, hardware devices and time adjustments used fixtures.
-No physical ARM64 board was exercised.
+with the original 52b62023 tools and again with rebuilt x86-64 tools
+from applet sources b3084da. The second run used these SHA-256 hashes.
+
+ntpdig      31a6cd8548df76647e31cc7b1809ef91539e86f35cab9fecfe5a104dbda93ecf
+rb-seal     df57b840c5b4649416c5f1eb751084935e875fa58952f4bda2cc942bd829b592
+tar         f71db6a35881b1a77320f78638b745b32b51764dfbb4933b10ba4dca909003bc
+unzip       b5e715202c74944b78a346d2cc9325ef0b17115b54ee3a220495993da6fc636e
+zip         783a7b28358a8ec6da087fb0a77461132c909d57bd86f4cdbfb4ef5be7f38ef2
+zpk         422532ef09f321d2dc657e4253423a4e32275c9371ea0b676bfd3013212f0ba1
+
+PCM, Homa, signed time, iWARP, RIST and QUIC worker suites passed,
+including desktop loopback transfers. Homa, hardware devices and time
+adjustments used fixtures. No physical ARM64 board was exercised.
