@@ -42,6 +42,7 @@ chmod 600 grow/Volume.img
 printf fixture >applet
 "$RBD_TEST_DRIVER" startup
 gcc -O2 -Wall -Wextra -Werror "$RBD_TESTS/seat_handoff.c" -o handoff
+ln -s "$RBD_ROOT/rbd-services" service
 timeout 12 ./handoff "$RBD_SEAT"
 if (( audio )); then
     if [[ ! -e $RBD_AUDIO ]]; then

@@ -9,7 +9,8 @@ case $1 in
     *) fail_build "Unknown target $1" ;;
 esac
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
 stage_policy "$tmp" rbd-seat "$arch" seat
 cat "$here/worker_fixture.c"
 sed -nE 's/^const ([A-Z_]+):u64=([0-9]+)$/#define STAGED_\1 \2U/p' "$tmp/arch.blood"

@@ -4,7 +4,6 @@
 #include <assert.h>
 #include <fcntl.h>
 #include <signal.h>
-#include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
@@ -37,8 +36,14 @@ static void run(const char *seat,int kind) {
     await(p,kind==SOCK_STREAM?0:1);
 }
 int main(int argc,char **argv) {
+    if (argc==4 && !strcmp(argv[1],"-r")) {
+        assert(!strcmp(argv[2],"Outbox.zip") && !strcmp(argv[3],"Source"));
+        assert(prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)==1);
+        assert(write(1,"provider",8)==8);
+        return 0;
+    }
     assert(argc==2);
-    if (!strcmp(argv[1],"--panel") || !strcmp(argv[1],"--provider")) {
+    if (!strcmp(argv[1],"--panel")) {
         assert(prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)==1);
         return 0;
     }
@@ -58,10 +63,29 @@ int main(int argc,char **argv) {
             _exit(127);
         }
         await(panel,0);
-        pid_t tool;
-        char *args[]={"provider","--provider",NULL};
-        assert(!posix_spawnp(&tool,"/proc/self/exe",NULL,NULL,args,environ));
-        await(tool,0);
+        // The real service must be able to install a second filter and
+        // run a descriptor-pinned provider under both filters.
+        int pair[2];
+        assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,pair));
+        pid_t worker=fork();
+        assert(worker>=0);
+        if (!worker) {
+            close(pair[0]);
+            assert(dup2(pair[1],3)==3);
+            int provider=open("/proc/self/exe",O_RDONLY);
+            assert(provider>=0);
+            for (int i=4;i<=6;i++) assert(dup2(provider,i)==i);
+            int service=open("./service",O_RDONLY|O_CLOEXEC);
+            assert(service>=0);
+            fexecve(service,(char *[]){"rbd-services","archives",NULL},environ);
+            _exit(127);
+        }
+        close(pair[1]);
+        char reply[64];
+        assert(write(pair[0],"packzip",7)==7);
+        assert(read(pair[0],reply,sizeof reply)==8 && !memcmp(reply,"provider",8));
+        close(pair[0]);
+        await(worker,0);
         return 0;
     }
     run(argv[1],0);

@@ -18,7 +18,7 @@ fn instruction(mut buf:[u8],pc:u64,op:u64,yes:u64,no:u64,k:u64) {
 }
 // Match the low 32 bits of the first two arguments. A wrong setting never
 // falls through to the syscall number table.
-fn option(mut buf:[u8],pc:u64,command:u64,argument:u64) {
+fn policy_option(mut buf:[u8],pc:u64,command:u64,argument:u64) {
     instruction(mut buf,pc,21,0,4,command)
     instruction(mut buf,pc+1,32,0,0,24)
     instruction(mut buf,pc+2,21,0,1,argument)
@@ -55,10 +55,10 @@ fn policy(mut buf:[u8],handoff:bool)->u64 {
         // The filter survives exec. Permit only the session's process
         // labels, death signal and further restrictions on its children.
         instruction(mut buf,22,21,0,1,15) // PR_SET_NAME
-        option(mut buf,24,1,9)  // PR_SET_PDEATHSIG, SIGKILL
-        option(mut buf,29,4,0)  // PR_SET_DUMPABLE, off
-        option(mut buf,34,38,1) // PR_SET_NO_NEW_PRIVS, on
-        option(mut buf,39,22,2) // PR_SET_SECCOMP, FILTER
+        policy_option(mut buf,24,1,9)  // PR_SET_PDEATHSIG, SIGKILL
+        policy_option(mut buf,29,4,0)  // PR_SET_DUMPABLE, off
+        policy_option(mut buf,34,38,1) // PR_SET_NO_NEW_PRIVS, on
+        policy_option(mut buf,39,22,2) // PR_SET_SECCOMP, FILTER
         instruction(mut buf,44,6,0,0,DENY)
         pc=45
     } else { instruction(mut buf,22,6,0,0,DENY) }
@@ -67,7 +67,7 @@ fn policy(mut buf:[u8],handoff:bool)->u64 {
         // setpriority(PRIO_PROCESS, 0, nice) may only affect the caller.
         instruction(mut buf,pc,21,0,7,PRIORITY_NR)
         instruction(mut buf,pc+1,32,0,0,16)
-        option(mut buf,pc+2,0,0)
+        policy_option(mut buf,pc+2,0,0)
         instruction(mut buf,pc+7,6,0,0,DENY)
         pc+=8
     }
