@@ -34,41 +34,16 @@ guard_prebuilt_driver() (
 )
 guard_prebuilt_driver
 printf 'ALSA_0.9 { global: snd_pcm_*; };\n' >pcm.map
-gcc -shared -fPIC -Wall -Wextra -Werror -Wl,-soname,libasound.so.2 \
-    -Wl,--version-script="$RBD_TMP/pcm.map" "$RBD_TESTS/worker_fixture.c" -o libasound.so.2 -ldl
+bash "$RBD_TESTS/worker_abi.sh" "$(uname -m)" | gcc -shared -fPIC -Wall -Wextra -Werror -Wl,-soname,libasound.so.2 \
+    -Wl,--version-script="$RBD_TMP/pcm.map" -x c - -o libasound.so.2 -ldl
 mkdir grow
 printf x >grow/Volume.img
 chmod 600 grow/Volume.img
 printf fixture >applet
 "$RBD_TEST_DRIVER" startup
+gcc -O2 -Wall -Wextra -Werror "$RBD_TESTS/seat_handoff.c" -o handoff
+timeout 12 ./handoff "$RBD_SEAT"
 if (( audio )); then
-    # Check what the builder actually staged against this worker host's ABI.
-    (
-        source "$RBD_TESTS/../build.sh"
-        mkdir audio-abi
-        stage_service audio-abi rbd-audio "$(uname -m)"
-        sed -nE 's/^const ([A-Z_]+):u64=([0-9]+)$/#define STAGED_\1 \2U/p' audio-abi/arch.blood >audio-abi/abi.h
-        # Check every entry in the shared table against this target's headers.
-        column=3
-        if [[ $(uname -m) == aarch64 ]]; then column=4; fi
-        awk -v n="$column" 'BEGIN {print "#include <sys/syscall.h>"}
-            !/^#/ && $1!="abi" && $n!="-" {print "_Static_assert(SYS_"$2"=="$n", \""$2"\");"}' \
-            "$RBD_TESTS/../src/syscalls.tsv" >>audio-abi/abi.h
-        gcc -std=c11 -Wall -Werror -fsyntax-only -include audio-abi/abi.h -x c - <<'ABI'
-#include <linux/audit.h>
-#include <sys/syscall.h>
-#ifdef __x86_64__
-_Static_assert(STAGED_AUDIT == AUDIT_ARCH_X86_64, "x86-64 audit architecture");
-#elif defined(__aarch64__)
-_Static_assert(STAGED_AUDIT == AUDIT_ARCH_AARCH64, "AArch64 audit architecture");
-#else
-#error Unsupported worker target
-#endif
-_Static_assert(STAGED_PRCTL_NR == SYS_prctl && STAGED_MAP_NR == SYS_mmap && STAGED_PROTECT_NR == SYS_mprotect,
-               "filter argument checks");
-_Static_assert(STAGED_EXEC == SYS_execve && STAGED_EXEC_AT == SYS_execveat, "execution syscall numbers");
-ABI
-    )
     if [[ ! -e $RBD_AUDIO ]]; then
         if [[ $(uname -m) != x86_64 ]]; then
             echo 'Supply a prebuilt rbd-audio for this worker architecture' >&2

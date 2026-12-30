@@ -5,6 +5,7 @@
 #error "Worker fixtures require active assertions"
 #endif
 #include <assert.h>
+#include <stdarg.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -53,7 +54,9 @@ _Static_assert(POLLIN==1 && POLLOUT==4 && POLLERR==8 && POLLHUP==16 && POLLNVAL=
                sizeof(struct timespec)==16, "Linux LP64 poll and time ABI");
 _Static_assert(ESTRPIPE==86 && ECONNREFUSED==111, "Linux worker error numbers");
 _Static_assert(PR_SET_PDEATHSIG==1 && PR_SET_DUMPABLE==4 && PR_SET_SECCOMP==22 &&
-               PR_SET_NO_NEW_PRIVS==38 && sizeof(struct sock_filter)==8 &&
+               PR_SET_NO_NEW_PRIVS==38 && PR_GET_NO_NEW_PRIVS==39 && PR_GET_DUMPABLE==3 &&
+               PR_GET_SECCOMP==21 && PR_SET_NAME==15 && SIGKILL==9 &&
+               SECCOMP_MODE_FILTER==2 && sizeof(struct sock_filter)==8 &&
                offsetof(struct sock_filter,k)==4 && sizeof(struct sock_fprog)==16 &&
                offsetof(struct sock_fprog,filter)==8, "Linux LP64 process controls");
 _Static_assert(SECCOMP_RET_KILL_PROCESS==0x80000000U && SECCOMP_RET_ALLOW==0x7fff0000U &&
@@ -97,11 +100,40 @@ static int incoming_quic(void) { return test("quic-rx") || test("quic-ack"); }
 static int near_idle(void) { return incoming_quic() || test("homa") || test("rist") || test("iwarp") || test("quic"); }
 static struct timespec retry_time;
 static int wait_write[6];
+// Only simulate the device and test target ownership. The handoff and all
+// subsequent launches use the actual kernel operations.
+static int card=-1;
+static int fixture_path(int dir,const char *name,int flags,va_list args) {
+    if (test("handoff")) {
+        if (!strcmp(name,"/dev/dri/card0")) return card=real(openat)(dir,"/dev/null",flags);
+        if (!strncmp(name,"/dev/input/event",16)) return again(ENOENT);
+    }
+    mode_t mode=(flags&O_CREAT)||(flags&O_TMPFILE)==O_TMPFILE ? va_arg(args,mode_t) : 0;
+    return real(openat)(dir,name,flags,mode);
+}
+int openat(int dir,const char *name,int flags,...) {
+    va_list args;
+    va_start(args,flags);
+    int fd=fixture_path(dir,name,flags,args);
+    va_end(args);
+    return fd;
+}
+int open(const char *name,int flags,...) {
+    va_list args;
+    va_start(args,flags);
+    int fd=fixture_path(AT_FDCWD,name,flags,args);
+    va_end(args);
+    return fd;
+}
 // A one-byte source grows between two observations. The second fstat must
 // be the post-copy check, after the single approved byte has been consumed.
 int fstat(int fd,struct stat *st) {
     static int snapshots;
     int rc=real(fstat)(fd,st);
+    if (!rc && test("handoff")) {
+        if (fd==3) st->st_uid=0;
+        if (fd==card) st->st_rdev=makedev(226,0);
+    }
     if (!rc && test("grow") && fd>=4 && S_ISREG(st->st_mode) && st->st_size==1 && snapshots++) {
         mark(lseek(fd,0,SEEK_CUR)==1?'C':'B');
         st->st_size=67108865;

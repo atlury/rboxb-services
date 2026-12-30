@@ -21,7 +21,7 @@ cp -L "$fixtures"/{libc.so.6,libgcc_s.so.1,libm.so.6,libtinfo.so.6} lib/aarch64-
 cp "$bin"/rbd-{audio,stream,homa,rist,quic,iwarp,time} "$bin/driver" "$suite/launch.sh" checks/
 # Only the simulated worker processes use the preload library. The guest
 # also checks that the test account has no permitted or effective capabilities.
-bounded 120 docker run --rm -i --pull=never --network=none --read-only --cap-drop=ALL \
+bash "$suite/worker_abi.sh" arm64 | bounded 120 docker run --rm -i --pull=never --network=none --read-only --cap-drop=ALL \
     --security-opt=no-new-privileges --user=65534:65534 --pids-limit=96 \
     --tmpfs=/tmp:rw,exec,nosuid,nodev,size=64m "$RBD_BUILD_IMAGE" sh -ec '
     cd /tmp
@@ -29,7 +29,7 @@ bounded 120 docker run --rm -i --pull=never --network=none --read-only --cap-dro
     aarch64-linux-gnu-gcc -shared -fPIC -Wall -Wextra -Werror -Wl,-soname,libasound.so.2 \
         -Wl,--version-script=pcm.map -x c - -o libasound.so.2 -ldl
     cat libasound.so.2
-' <"$suite/worker_fixture.c" >tmp/libasound.so.2
+' >tmp/libasound.so.2
 printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/tmp:/bin/bash\n' >etc/passwd
 printf 'root:x:0:\nnogroup:x:65534:\n' >etc/group
 cat >init <<'INIT'

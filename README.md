@@ -6,6 +6,8 @@ Small, separately installed Linux workers for [rboxb-desktop](https://github.com
 
 All eight workers drop new privileges and disable core dumps before handling requests. The [filter](src/policy.blood) checks the target architecture and grants only calls selected from the [Linux syscall table](src/syscalls.tsv). Installation failure stops the worker. The network workers use inherited sockets. The audio worker needs filesystem and device access for ALSA. Neither profile can launch programs. Workers cannot add executable permission with mprotect.
 
+The session and service launchers grant both execution calls because the session, its panels and service providers inherit their filters. The seat controller commands omit those calls. The launcher filters restrict process controls to status checks, process naming, a parent-death signal of SIGKILL, disabling dumps, enabling no-new-privileges and adding another filter. Only the session launcher permits a caller to adjust its own scheduling priority. An architecture mismatch terminates the worker.
+
 The seat launcher and action broker need broader profiles because the filter survives exec. Their children inherit it. The trusted launcher still chooses the files, devices and executables. Syscall filtering alone cannot confine paths or prove that an external program will finish.
 
 ## Optional network workers
@@ -88,7 +90,7 @@ Install the contents of `/tmp/dev` in a new versioned directory at the cache roo
 
 ## Physical seats
 
-Both `physical` and `managed` start the session with a fixed environment. The trusted launcher can explicitly set `RBD_SERVICES=1` to request desktop workers and, with that grant, `RBD_FILE_KEYS=1` for file operations. For a one-shot clock report set `RBD_TIME_REPORT=8` and provide the dedicated report stream on descriptor 8. Only this explicit grant preserves descriptor 8. Other environment variables are discarded. Managed mode adds its own controller marker.
+Both `physical` and `managed` start the session with a fixed environment. The trusted launcher can explicitly set `RBD_SERVICES=1` to request desktop workers and, with that grant, `RBD_FILE_KEYS=1` for file operations. For a one-shot clock report set `RBD_TIME_REPORT=8` and provide an anonymous connected Unix stream socket on descriptor 8. The launcher checks both endpoints and the socket type. Only this explicit grant preserves descriptor 8. Other environment variables are discarded. Managed mode adds its own controller marker.
 
 A trusted local launcher can run **rbd-seat physical 3</absolute/path/to/rbd-session** with a private working directory, clean environment, local operator pipes and an unprivileged account already authorized for the hardware. The worker requires a root-owned, executable session file without set-ID bits or group or world write access. It closes unrelated descriptors, sets no-new-privileges and hands off card0 and accessible event0 through event15 on descriptors 10 through 26. The session validates the devices again. There is no switching users or virtual terminals. The physical mode uses a fixed snapshot. The launcher confers no new privileges and cannot revoke a user's independent device permissions.
 

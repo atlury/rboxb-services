@@ -4,24 +4,24 @@ set -euo pipefail
 service_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 source "$service_root/toolchain.sh"
 require_release_bash "$0" "$@"
-APPLET_REV=52b620236947399a30aed08e6121249a0c199e52
+APPLET_REV=10391f9e7e9ff6be5a4e7b22ef06f21ee5591bc7
 PCM='"snd_pcm_open","snd_pcm_set_params","snd_pcm_wait","snd_pcm_writei","snd_pcm_state","snd_pcm_start","snd_pcm_prepare","snd_pcm_delay","snd_pcm_drop","snd_pcm_close"'
 network_workers=(rbd-iwarp rbd-rist rbd-quic rbd-homa rbd-time)
 
 stage_policy() {
     local pkg=$1 name=${2#rbd-} arch=$3 ns=$4 column=3 audit=$((0xc000003e))
-    local groups=base images=false spawn=false handoff=false
+    local groups=base images=false handoff=false seat=false
     if [[ $arch == arm64 ]]; then column=4; audit=$((0xc00000b7)); fi
     case $name in
         services|seat) groups+=' files child'; images=true; handoff=true
-            if [[ $name == services ]]; then spawn=true; fi ;;
+            if [[ $name == seat ]]; then seat=true; fi ;;
         audio) groups+=' files'; images=true ;;
         *) groups+=' net' ;;
     esac
     sed "s/^namespace rb$/namespace $ns/" "$service_root/src/policy.blood" >"$pkg/policy.blood"
     {
         printf 'namespace %s\nconst AUDIT:u64=%s\n' "$ns" "$audit"
-        printf 'const LOAD_IMAGES:bool=%s\nconst SPAWN:bool=%s\nconst HANDOFF:bool=%s\n' "$images" "$spawn" "$handoff"
+        printf 'const LOAD_IMAGES:bool=%s\nconst SEAT_LAUNCHER:bool=%s\nconst HANDOFF:bool=%s\n' "$images" "$seat" "$handoff"
         awk -v column="$column" -v groups=" $groups $name " '
             /^#/ {next}
             NF!=4 {exit 1}
@@ -30,7 +30,7 @@ stage_policy() {
                 if ($column !~ /^[0-9]+$/ || seen[$column]++) exit 1
                 numbers=numbers (count++ ? "," : "") $column "u64"
             }
-            END {if (count<1 || count>243) exit 1; print "const ALLOWED:[u64;"count"]=["numbers"]"}
+            END {if (count<1 || count>229) exit 1; print "const ALLOWED:[u64;"count"]=["numbers"]"}
         ' "$service_root/src/syscalls.tsv"
     } >"$pkg/arch.blood"
 }

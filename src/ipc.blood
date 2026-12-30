@@ -7,6 +7,10 @@ extern service Packet {
 }
 fn packet_error()->std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
 fn channel(fd:i32) needs { std.os.Libc } fails { std.os.Errno } {
+    unix_channel(fd,5)?
+}
+// Both the peer and local endpoint must be anonymous Unix sockets.
+fn unix_channel(fd:i32,socket_type:u32) needs { std.os.Libc } fails { std.os.Errno } {
     let addr=std.os.SockAddrIn { len:0,family:0,port:0,addr:0,zero:[0u8;120] }
     let size=std.os.SockLen { len:128 }
     let _=std.os.Libc.getpeername(fd,mut addr,mut size)?
@@ -17,7 +21,7 @@ fn channel(fd:i32) needs { std.os.Libc } fails { std.os.Errno } {
     let kind=std.os.SockValue { bytes:[0u8;128] }
     size.len=4
     let _=std.os.Libc.getsockopt(fd,std.os.SOL_SOCKET,3,mut kind,mut size)?
-    if size.len!=4 || std.os.SockValue.load_u32_le(kind,0)!=5 { fail packet_error() }
+    if size.len!=4 || std.os.SockValue.load_u32_le(kind,0)!=socket_type { fail packet_error() }
 }
 fn now()->u64 needs { Packet } fails { std.os.Errno } {
     let ts=std.os.Timespec { sec:0,nsec:0 }

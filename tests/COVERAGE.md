@@ -4,6 +4,8 @@ Line ranges refer to the former programs at commit `d1c4ef842ae1345b7197cb1e5a9b
 
 [runner.sh](runner.sh) checks the account, resolves paths, arranges a private temporary tree and driver, and removes the tree on exit. [launch.sh](launch.sh) selects worker arguments and environments. [process.blood](driver/process.blood) maps descriptors above the target range before duplication, closes the rest, kills children on parent loss, checks raw wait statuses and compares event bytes. [io.blood](driver/io.blood) supplies socket and pipe operations, packet boundaries, byte comparisons and monotonic deadlines. Blood assertions remain active in the release driver.
 
+[worker_abi.sh](worker_abi.sh) compiles the generated syscall numbers and argument checks against target Linux headers on default and ARM64 runs. The default worker test launches a [session fixture](seat_handoff.c) through the real seat worker on descriptor 3. The fixture substitutes only device and file metadata at startup. It checks the report stream and environment, then runs both a panel and a provider under the inherited filter.
+
 ## Isolated arm64 worker run
 
 On Apple silicon, [arm_guest.sh](arm_guest.sh) boots an arm64 Linux kernel with two virtual CPUs, loopback, and a temporary initramfs. No host filesystem, disk, external network or physical audio device is attached. The driver runs as UID 65534 with empty permitted and effective capability sets. The fixture simulates Homa and the PCM device. The clock checks run without permission to set the system clock.

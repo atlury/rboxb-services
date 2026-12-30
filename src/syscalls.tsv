@@ -3,6 +3,7 @@
 abi	EXEC	59	221
 abi	EXEC_AT	322	281
 abi	PRCTL_NR	157	167
+abi	PRIORITY_NR	141	140
 abi	MAP_NR	9	222
 abi	PROTECT_NR	10	226
 base	read	0	63
@@ -77,7 +78,6 @@ files	rseq	334	293
 files	set_tid_address	218	96
 files	set_robust_list	273	99
 files	arch_prctl	158	-
-child	prctl	157	167
 child	getppid	110	173
 child	getpgrp	111	-
 child	getpgid	121	155
@@ -186,6 +186,5 @@ seat	landlock_create_ruleset	444	444
 seat	landlock_add_rule	445	445
 seat	landlock_restrict_self	446	446
 seat	seccomp	317	277
-seat	execveat	322	281
-services	execve	59	221
-services	execveat	322	281
+child	execve	59	221
+child	execveat	322	281

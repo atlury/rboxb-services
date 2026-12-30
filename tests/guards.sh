@@ -124,6 +124,7 @@ check_guard audio 'n>=960' 'n>960' 7960
 check_guard audio-align 'n%4==0' 'n%2==0' 7962
 check_guard audio-limit 'n<=LIMIT' 'n<=LIMIT+4' 26204
 check_guard policy-arch '1,21,1,0,AUDIT' '1,21,1,1,AUDIT' 6992
+check_guard policy-prctl '20,21,2,0,3' '20,21,2,0,4' 6996
 check_guard policy-default 'pc,6,0,0,DENY' 'pc,6,0,0,PASS' 6991
 check_guard policy-exec 'pc,21,0,1,nr' 'pc,21,0,1,if pc==26 { EXEC } else { nr }' 6993
 check_guard policy-exec-at 'pc,21,0,1,nr' 'pc,21,0,1,if pc==26 { EXEC_AT } else { nr }' 6994

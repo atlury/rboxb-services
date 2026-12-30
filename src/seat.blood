@@ -81,13 +81,14 @@ fn launch(managed:bool,op:u8) needs { Guard,Packet,Seat,std.os.Libc,std.mem.Aren
     let report=false
     if op==0 && std.os.env_bytes("RBD_TIME_REPORT") is .Some(v) {
         if !std.bytes.eq(v.view_of(),b"8") { fail invalid() }
-        let _=std.os.Libc.fcntl(8,1,0)?
+        unix_channel(8,1)?
+        let _=std.os.Libc.fcntl(8,2,0)?
         let _=Seat.close_range(first,7,0)?
         first=9;report=true
     }
     let _=Seat.close_range(first,4294967295,0)?
+    if op!=0 { confine_role(false)?;request(op)?;return }
     confine()?
-    if op!=0 { request(op)?;return }
     let st=std.sys.zero_stat()
     for fd:i32 in 0..4 { let _=std.os.Libc.fstat(fd,mut st)? }
     if std.sys.stat_meta(st).kind!=.File || std.sys.stat_uid(st)!=0 || std.sys.stat_nlink(st)!=1 ||

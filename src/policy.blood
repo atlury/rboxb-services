@@ -7,6 +7,7 @@ extern service Guard {
     fn copy(dst:u64,src:[u8])->u64 = "memcpy"
     fn release(ptr:u64)->() = "free"
 }
+const KILL:u64=0x80000000
 const PASS:u64=0x7fff0000
 const DENY:u64=0x50001 // EPERM
 fn instruction(mut buf:[u8],pc:u64,op:u64,yes:u64,no:u64,k:u64) {
@@ -15,10 +16,19 @@ fn instruction(mut buf:[u8],pc:u64,op:u64,yes:u64,no:u64,k:u64) {
     buf[off+2]=yes.to_u8();buf[off+3]=no.to_u8()
     for i:u64 in 0..4 { buf[off+4+i]=((k>>(8*i))&255).to_u8() }
 }
-fn policy(mut buf:[u8])->u64 {
+// Match the low 32 bits of the first two arguments. A wrong setting never
+// falls through to the syscall number table.
+fn option(mut buf:[u8],pc:u64,command:u64,argument:u64) {
+    instruction(mut buf,pc,21,0,4,command)
+    instruction(mut buf,pc+1,32,0,0,24)
+    instruction(mut buf,pc+2,21,0,1,argument)
+    instruction(mut buf,pc+3,6,0,0,PASS)
+    instruction(mut buf,pc+4,6,0,0,DENY)
+}
+fn policy(mut buf:[u8],handoff:bool)->u64 {
     instruction(mut buf,0,32,0,0,4) // arch
     instruction(mut buf,1,21,1,0,AUDIT)
-    instruction(mut buf,2,6,0,0,DENY)
+    instruction(mut buf,2,6,0,0,KILL)
     instruction(mut buf,3,32,0,0,0) // syscall number
     // Only plugin/child loaders may map executable files. Reject anonymous
     // executable pages, simultaneous W+X and all mprotect additions of X.
@@ -35,19 +45,34 @@ fn policy(mut buf:[u8])->u64 {
     instruction(mut buf,14,69,1,0,4)
     instruction(mut buf,15,6,0,0,PASS)
     instruction(mut buf,16,6,0,0,DENY)
-    let pc=17u64
-    if !HANDOFF {
-        // The standalone worker checks may read these process attributes.
-        instruction(mut buf,17,21,0,6,PRCTL_NR)
-        instruction(mut buf,18,32,0,0,16)
-        instruction(mut buf,19,21,3,0,39) // PR_GET_NO_NEW_PRIVS
-        instruction(mut buf,20,21,2,0,3)  // PR_GET_DUMPABLE
-        instruction(mut buf,21,21,1,0,21) // PR_GET_SECCOMP
-        instruction(mut buf,22,6,0,0,DENY)
-        instruction(mut buf,23,6,0,0,PASS)
-        pc=24
+    instruction(mut buf,18,32,0,0,16)
+    instruction(mut buf,19,21,3,0,39) // PR_GET_NO_NEW_PRIVS
+    instruction(mut buf,20,21,2,0,3)  // PR_GET_DUMPABLE
+    instruction(mut buf,21,21,1,0,21) // PR_GET_SECCOMP
+    instruction(mut buf,23,6,0,0,PASS)
+    let pc=24u64
+    if handoff {
+        // The filter survives exec. Permit only the session's process
+        // labels, death signal and further restrictions on its children.
+        instruction(mut buf,22,21,0,1,15) // PR_SET_NAME
+        option(mut buf,24,1,9)  // PR_SET_PDEATHSIG, SIGKILL
+        option(mut buf,29,4,0)  // PR_SET_DUMPABLE, off
+        option(mut buf,34,38,1) // PR_SET_NO_NEW_PRIVS, on
+        option(mut buf,39,22,2) // PR_SET_SECCOMP, FILTER
+        instruction(mut buf,44,6,0,0,DENY)
+        pc=45
+    } else { instruction(mut buf,22,6,0,0,DENY) }
+    instruction(mut buf,17,21,0,pc-18,PRCTL_NR)
+    if SEAT_LAUNCHER && handoff {
+        // setpriority(PRIO_PROCESS, 0, nice) may only affect the caller.
+        instruction(mut buf,pc,21,0,7,PRIORITY_NR)
+        instruction(mut buf,pc+1,32,0,0,16)
+        option(mut buf,pc+2,0,0)
+        instruction(mut buf,pc+7,6,0,0,DENY)
+        pc+=8
     }
     for nr in ALLOWED {
+        if !handoff && (nr==EXEC || nr==EXEC_AT) { continue }
         instruction(mut buf,pc,21,0,1,nr)
         instruction(mut buf,pc+1,6,0,0,PASS)
         pc+=2
@@ -56,7 +81,7 @@ fn policy(mut buf:[u8])->u64 {
     pc+1
 }
 // Interpret the bytes used at installation, including jumps and argument loads.
-fn filter_result(ins:[u8],arch:u64,nr:u64,prot:u64,flags:u64)->u64 {
+fn filter_result(ins:[u8],arch:u64,nr:u64,first:u64,second:u64,prot:u64,flags:u64)->u64 {
     let pc=0u64;let value=0u64
     while pc<ins.len/8 {
         let at=pc*8
@@ -65,7 +90,7 @@ fn filter_result(ins:[u8],arch:u64,nr:u64,prot:u64,flags:u64)->u64 {
         if ins[at+1]!=0 { return 0 }
         pc+=1
         if op==32 {
-            if k==16 { value=0 } else if k==4 { value=arch } else if k==0 { value=nr }
+            if k==16 { value=first } else if k==24 { value=second } else if k==4 { value=arch } else if k==0 { value=nr }
             else if k==32 { value=prot } else if k==40 { value=flags } else { return 0 }
         } else if op==21 || op==69 {
             let jump=if op==21 { value==k } else { (value&k)!=0 }
@@ -76,27 +101,51 @@ fn filter_result(ins:[u8],arch:u64,nr:u64,prot:u64,flags:u64)->u64 {
 }
 fn policy_counterexample()->u64 {
     let buf=[0u8;4096]
-    let len=policy(mut buf)*8
+    let len=policy(mut buf,HANDOFF)*8
     let ins=buf[..len]
-    if filter_result(ins,AUDIT,ALLOWED[0],0,0)!=PASS { return 6990 }
-    if filter_result(ins,AUDIT^1,ALLOWED[0],0,0)!=DENY { return 6992 }
+    if filter_result(ins,AUDIT,ALLOWED[0],0,0,0,0)!=PASS { return 6990 }
+    if filter_result(ins,AUDIT^1,ALLOWED[0],0,0,0,0)!=KILL { return 6992 }
     for nr in [0x40000000u64,0xffffffffu64] {
-        if filter_result(ins,AUDIT,nr,0,0)!=DENY { return 6991 }
+        if filter_result(ins,AUDIT,nr,0,0,0,0)!=DENY { return 6991 }
     }
-    if filter_result(ins,AUDIT,EXEC,0,0)!=(if SPAWN { PASS } else { DENY }) { return 6993 }
-    if filter_result(ins,AUDIT,EXEC_AT,0,0)!=(if HANDOFF { PASS } else { DENY }) { return 6994 }
-    if filter_result(ins,AUDIT,MAP_NR,3,34)!=PASS || filter_result(ins,AUDIT,MAP_NR,7,2)!=DENY ||
-        filter_result(ins,AUDIT,MAP_NR,5,34)!=DENY || filter_result(ins,AUDIT,PROTECT_NR,5,0)!=DENY ||
-        filter_result(ins,AUDIT,MAP_NR,5,2)!=(if LOAD_IMAGES { PASS } else { DENY }) { return 6995 }
+    if filter_result(ins,AUDIT,EXEC,0,0,0,0)!=(if HANDOFF { PASS } else { DENY }) { return 6993 }
+    if filter_result(ins,AUDIT,EXEC_AT,0,0,0,0)!=(if HANDOFF { PASS } else { DENY }) { return 6994 }
+    if filter_result(ins,AUDIT,MAP_NR,0,0,3,34)!=PASS || filter_result(ins,AUDIT,MAP_NR,0,0,7,2)!=DENY ||
+        filter_result(ins,AUDIT,MAP_NR,0,0,5,34)!=DENY || filter_result(ins,AUDIT,PROTECT_NR,0,0,5,0)!=DENY ||
+        filter_result(ins,AUDIT,MAP_NR,0,0,5,2)!=(if LOAD_IMAGES { PASS } else { DENY }) { return 6995 }
+    for cmd in [3u64,21u64,39u64] {
+        if filter_result(ins,AUDIT,PRCTL_NR,cmd,0,0,0)!=PASS { return 6996 }
+    }
+    let inherit=if HANDOFF { PASS } else { DENY }
+    for cmd in [1u64,4u64,38u64,22u64] {
+        let arg=if cmd==1 { 9u64 } else if cmd==4 { 0u64 } else if cmd==38 { 1u64 } else { 2u64 }
+        if filter_result(ins,AUDIT,PRCTL_NR,cmd,arg,0,0)!=inherit ||
+            filter_result(ins,AUDIT,PRCTL_NR,cmd,arg^1,0,0)!=DENY { return 6997 }
+    }
+    if filter_result(ins,AUDIT,PRCTL_NR,15,0,0,0)!=inherit ||
+        filter_result(ins,AUDIT,PRCTL_NR,0xffffffff,0,0,0)!=DENY { return 6997 }
+    if filter_result(ins,AUDIT,PRIORITY_NR,0,0,1,0)!=(if SEAT_LAUNCHER { PASS } else { DENY }) ||
+        filter_result(ins,AUDIT,PRIORITY_NR,1,0,1,0)!=DENY ||
+        filter_result(ins,AUDIT,PRIORITY_NR,0,1,1,0)!=DENY { return 6998 }
+    if SEAT_LAUNCHER {
+        let control=[0u8;4096]
+        let end=policy(mut control,false)*8
+        for nr in [EXEC,EXEC_AT,PRIORITY_NR] {
+            if filter_result(control[..end],AUDIT,nr,0,0,0,0)!=DENY { return 6999 }
+        }
+    }
     0
 }
 type PolicyVerified=u64 where self==0
 const POLICY_VERIFIED:PolicyVerified=PolicyVerified(policy_counterexample())
 fn confine() needs { Guard } fails { std.os.Errno } {
+    confine_role(HANDOFF)?
+}
+fn confine_role(handoff:bool) needs { Guard } fails { std.os.Errno } {
     let _=POLICY_VERIFIED
     let _=Guard.control(38,1,0,0,0)?
     let _=Guard.control(4,0,0,0,0)?
-    let ins=[0u8;4096];let n=policy(mut ins)
+    let ins=[0u8;4096];let n=policy(mut ins,HANDOFF && handoff)
     let base=Guard.allocate(16+8*n)
     if base==0 { fail std.os.Errno { code:std.os.ENOMEM } }
     defer Guard.release(base)
