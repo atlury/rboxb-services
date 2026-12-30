@@ -1,44 +1,50 @@
-Linux service builds | 2026-12-30
+Linux service builds | 2026-12-31
 
-Worker sources         54004af634b34eafd63a5088541c63fab93e55a6
-Applet sources         52b620236947399a30aed08e6121249a0c199e52
+Worker sources         9da71b45f26832c9c3607f4907b8fa416887cf07
+Applet sources         10391f9e7e9ff6be5a4e7b22ef06f21ee5591bc7
 Blood dev              903c6ac5fe7e87ba199204ebc7547fa9962ae059
 Host compiler SHA-256  df2ceffe215edaaf2811e6391c5c6bb3f967f6b21e754a017c66e098b23a95bc
 x86-64 linker image    sha256:aa81f573add23bb2ebeb195f8e922ae92ecf4ab1d940a8ad57ad5beabb7cf5a0
 ARM64 builder image    sha256:5dc4459b533639bcb5f97cba2645870d6dfb7a92c2ab5bf192d0e4c07e65ad49
+x86-64 link-only ALSA  40559c1b9bb6928871a4455599de33e36e3dfc5bc6588b733dc38a48740a321e
+                       Ubuntu libasound2t64 1.2.11-1ubuntu0.6
 
-The Apple silicon compiler built all eight workers for each target.
-Both builds reproduced the binaries from the pre-pin checks. The
-desktop ARM64 adapter checked ELF properties and ran the help paths
-under Cortex-A53 emulation.
+The pinned Apple silicon compiler built all eight workers for both
+architectures. The staged Blood tests passed for all 26 cases on each
+target configuration. All 63 guard mutations were refused at check
+and build with the expected counterexample. Both sets of syscall
+numbers compiled against their Linux target headers. ELF checks and
+help invocations passed on x86-64 Linux and under Cortex-A53 emulation.
 
 Linux x86-64
-rbd-audio        100624   225c469c087775069224591017282525cfcf5f1522634ce0b2fe53a1b5071aa5
-rbd-homa         100624   12015a5ee097116fd23b6b035d655e9e3998f6d3e54d4cb309489ac9582d4ffd
-rbd-iwarp        100696   dc15d4489e9e3bae7c7981ac4e9d314914458686bca1f97f76dc678b0cff14e4
-rbd-quic         276752   82178f93295eee9378ce64cfc725469a8069722a77a9f03b204839881070a8e5
-rbd-rist         104720   2c6301f98065d95936ecf2886274cfa57c0aed39e1e855e233a251e46f0f189a
-rbd-seat         125272   d9eb1201bc9b4fd6a9cd2667f8d51e0d5416ac9187747b6326f9a8092ec9ed7d
-rbd-services     346456   b47502bc0eb2a1a9a4307b7d8ee993c8353761aaefceec943848a80f545e96d2
-rbd-time         133392   b2fe80ecc6c2f28a5cba342203d17e3683658d131281736cb7dd385191315d78
+rbd-audio        100624   ddb525cebe5d8b85333673c540c4d433052de7bf38a0e147159c278728e60d2a
+rbd-homa         100624   831fd6fde04efa7dbbad863fa745af9b09c472c34e3c55a068ad61b4c328358b
+rbd-iwarp        100696   6fe854775b26af99705feee78814ef2a19e9ac35427bd37f716c403684f8c92a
+rbd-quic         276752   6afe0ed0714cfea3f34d179b5fefe3be3dfd618c38c108bb1d3cd84f5c929fee
+rbd-rist         104720   5dd8d59f2202294ede5ea4bf32aef5dbcdadeb60171d0b182568837a1fad738e
+rbd-seat         129368   41a0c427a2f3a9dcfb558c50b6de2a91b070737ef54bfbf4bab25de017ef94c8
+rbd-services     346456   425b6962a1dfb5e115e03cb111f973ef7786c608c4773d22f0b735ba26438511
+rbd-time         133392   65773a9668082b227b7a1fc3cf31e5d3f6a6ce0f83538922298e20939fbcbd66
 
 Linux ARM64
-rbd-audio        116760   4d1a73aecbe6790cb9ae95c22c238edffcc019fab325c2d808185dcfdcdbe379
-rbd-homa         120856   7e88b19879b8f5198805b87a425c9f4dfc69d7d12d3aea558e0dc4d6f0beb4ee
-rbd-iwarp        116840   208d57616968867584654c04dba00223c313e38b5ff33cd6a1758979b54ab304
-rbd-quic         358424   cfd703e1cf6348a7cf97a42a9fa1e2964d9591928ea7f4cadfc97bbff665c913
-rbd-rist         120856   4d6ece505dfb0fd547423840e1b443c67460b93a1c85c4bd118e0815a8c07cb6
-rbd-seat         149608   11034f431e6ecfa341c4af255268eee9b653ef8751a2c3fc9e333925d63f0724
-rbd-services     436328   0e8723da780ea121f4917d39d81a8a0b2a6166f1cf1139e40e3e0c2bfb541fc4
-rbd-time         174104   406bc8591465280bac2e6f08133d5048315fb5469b74a1698bd3698c48c930ca
+rbd-audio        116760   eb5dd2c4c26470593ef45b02d257ee90d417f7bb66e71977edb5b150e6401f8a
+rbd-homa         120856   6f1604391984098617764501467493e8dda241657f3a555cb0480bc5564c0b59
+rbd-iwarp        116840   0cab34f68dadba09d862677e69a8391ca93efbe1d6e4e3f1349737c767103221
+rbd-quic         354328   239518f6bd66d57111622cdfae5563c982d3ae652774ba94aeda22044d863c32
+rbd-rist         120856   f4b154c0551b62b64e0cbea7c2ba087446f0d937e44b26b3de0a5b846d794aea
+rbd-seat         153704   9fa0a0cb5360265a15c26191ed2e88edb47c05cd58397302a7e38b1942254276
+rbd-services     436328   97b7fdc5ea559e4bd090b1b789ea61d771fcd55145ff4952e5ffdfed1b337627
+rbd-time         174104   9a2cca1eff613dbc8944298be2b0c910caa4d05e4b923462dc171c51c9861abf
 
-The Linux x86-64 compiler also rebuilt rbd-services, rbd-seat and
-the driver in the offline verifier. The complete applet-backed
-integration run passed.
+Linux x86-64 integration used the cross-built driver and the offline
+verification image. The local Linux compiler cache lacked 903c6ac5.
+The seat worker handed off a test session, which launched a panel,
+started the real archive service and received a response from a
+descriptor-pinned test provider under both filters. Managed input
+and hotplug checks passed with simulated devices.
 
-All 62 worker mutations failed at check and build with matching
-counterexamples. The x86-64 tests covered storage, tar and ZIP,
-file sealing, signed package upgrades and rollback, clock samples,
-descriptor handling, PCM recovery and network worker schedules.
-Homa, device failures and clock adjustments used fixtures. No live
-Homa kernel, physical ARM64 board or audio device was exercised.
+Storage, archive, file sealing, clock and signed package checks passed
+using the existing 52b62023 test applets. PCM, Homa, signed time, iWARP,
+RIST and QUIC worker suites passed, including desktop loopback
+transfers. Homa, hardware devices and time adjustments used fixtures.
+No physical ARM64 board was exercised.
