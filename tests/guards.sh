@@ -54,6 +54,7 @@ check_guard() (
     trap 'exit 1' HUP INT TERM
     case $module in
         actions) worker=services ;;
+        policy) worker=audio ;;
         ipc) worker=seat ;;
         wire) worker=iwarp ;;
         varint|types) worker=quic ;;
@@ -83,7 +84,7 @@ check_guard() (
     case $module in
         actions) model=action ;;
         ipc) model=packet ;;
-        seat|audio|endpoint) model=$module ;;
+        seat|audio|endpoint|policy) model=$module ;;
         *) model=transport; src=wire.blood ;;
     esac
     model+=_counterexample'()'
@@ -122,10 +123,11 @@ check_guard seat-command 'b"release") { 82 }' 'b"release") { 83 }' 7103
 check_guard audio 'n>=960' 'n>960' 7960
 check_guard audio-align 'n%4==0' 'n%2==0' 7962
 check_guard audio-limit 'n<=LIMIT' 'n<=LIMIT+4' 26204
-check_guard audio-arch 0x05000015u64 0x04000015u64 6992
-check_guard audio-range 0x030035u64 0x020035u64 6991
-check_guard audio-exec 0x020015u64 0x010015u64 6991
-check_guard audio-exec-at 0x010015u64 0x000015u64 6991
+check_guard policy-arch '1,21,1,0,AUDIT' '1,21,1,1,AUDIT' 6992
+check_guard policy-default 'pc,6,0,0,DENY' 'pc,6,0,0,PASS' 6991
+check_guard policy-exec 'pc,21,0,1,nr' 'pc,21,0,1,if pc==26 { EXEC } else { nr }' 6993
+check_guard policy-exec-at 'pc,21,0,1,nr' 'pc,21,0,1,if pc==26 { EXEC_AT } else { nr }' 6994
+check_guard policy-mprotect '14,69,1,0,4' '14,69,0,0,4' 6995
 check_guard iwarp-crc 2197175160u32 2197175161u32 8300
 # The one-byte input 254 selects table slot 1, outside the known frame's lookups.
 check_guard iwarp-octet 'table[n]=x' 'table[n]=if n==1 { x^1 } else { x }' 8654

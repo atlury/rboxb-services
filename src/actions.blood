@@ -4,7 +4,6 @@ namespace actions
 // No executable, shell expression, environment variable or path comes from a window.
 extern service Port {
     fn uid()->u32 = "getuid"
-    fn control(op:i32,...a:u64,b:u64,c:u64,d:u64)->i32 fails { std.os.Errno } = "prctl"
     fn close_range(first:u32,last:u32,flags:i32)->i32 fails { std.os.Errno } = "close_range"
     fn user() -> u32 = "geteuid"
     fn cloexec(fd:i32,op:i32,flags:i32) -> i32 = "fcntl"
@@ -361,12 +360,11 @@ fn applet(fd:i32,optional:bool)->bool needs { Port,std.os.Libc } fails { std.os.
         Port.cloexec(fd,F_SETFD,1)!=0 { fail invalid() }
     true
 }
-fn serve(role:str) needs { Packet,Port,std.os.Libc,std.sys.Process } fails { std.os.Errno } {
+fn serve(role:str) needs { Guard,Packet,Port,std.os.Libc,std.sys.Process } fails { std.os.Errno } {
     if Port.user()==0 || Port.uid()!=Port.user() { fail invalid() }
-    let _=Port.control(38,1,0,0,0)? // no new privileges
-    let _=Port.control(4,0,0,0,0)?  // non-dumpable
     let first=if role=="archives" { 8u32 } else if role=="drives" { 4u32 } else { 5u32 }
     let _=Port.close_range(first,4294967295,0)?
+    confine()?
     channel(3)?
     if Port.cloexec(3,F_SETFD,1)!=0 { fail invalid() }
     if role=="archives" { for fd:i32 in 4..7 { let _=applet(fd,false)? } }
@@ -393,7 +391,7 @@ pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
     let role=std.text.from_utf8_lossy(args[0].view_of())
     if role=="--help" { return 0 }
     if role!="archives" && role!="devices" && role!="drives" && role!="updates" { return 2 }
-    provide { Packet,Port,std.sys.SystemProcess } {
+    provide { Guard,Packet,Port,std.sys.SystemProcess } {
         try { serve(role)?;0u8 } catch { _=>1u8 }
     }
 }

@@ -163,6 +163,7 @@ int fixture_poll(struct pollfd *f,nfds_t n,int ms) {
 ssize_t recv(int fd,void *p,size_t n,int flags) {
     if (packet() && fd==3 && !reads++) {
         assert(prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)==1 && !prctl(PR_GET_DUMPABLE));
+        assert(prctl(PR_GET_SECCOMP)==SECCOMP_MODE_FILTER);
         if (test("ipc")) assert(fcntl(3,F_GETFD)==FD_CLOEXEC && fcntl(15,F_GETFD)<0 && errno==EBADF);
         mark('I');return again(EINTR);
     }
@@ -389,7 +390,14 @@ ssize_t recvmsg(int fd,struct msghdr *m,int flags) {
     assert(m->msg_controllen==sizeof(*a) && a->count==(unsigned)returned && !a->id && !a->cookie);
     if (returned==2) assert(a->offset[0]==0 && a->offset[1]==65536);
     if (returned==1) assert(a->offset[0]==32);
+    // Interruption before entry leaves ownership unchanged. A retry after
+    // the kernel has accepted the pages must observe the cleared count.
+    static int interrupted;
+    if (returned==2 && !interrupted++) return again(EINTR);
+    int released=returned;
     returned=0;
+    a->count=0;
+    if (released==2) return again(EINTR);
     // Accept the returned page list even on EAGAIN. Neither peer should
     // receive a new request before its own simulated writable event.
     if (ready && idle_phase==2) return again(EAGAIN);

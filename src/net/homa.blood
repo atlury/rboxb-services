@@ -108,15 +108,17 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
             pending=rpc(base,peer,queued,0,seq+1)?
             if pending!=0 { seq+=1;queued=0 }
         }
-        // Return every preceding receive page exactly once, including on EAGAIN.
+        // Homa 05b66328 releases pages before waiting and copies the
+        // updated count back on errors too. Follow that count even on
+        // retry, preserving the list if the call never reached Homa.
         let _=Homa.copy_out(s,args)
         let m=Message { name:s,control:s+16,len:88 }
         let n=try { Homa.result(NET,mut m,DONTWAIT)? } catch {
-            std.os.Errno { code }=>{ if retry(code) { args=[0u8;104];continue };fail std.os.Errno { code } },
+            std.os.Errno { code }=>{ if retry(code) { -1i64 } else { fail std.os.Errno { code } } },
         }
         load(mut args,s)
         let pages=std.bytes.load_u32_le(args,32).to_u64()
-        check(n>=0 && pages<=16)?
+        check(pages<=16)?
         let off=std.bytes.load_u32_le(args,40).to_u64()
         let id=std.bytes.load_u64_le(args,16);let cookie=std.bytes.load_u64_le(args,24)
         let match_peer=m.namelen==16 && std.bytes.eq(args[..8],peer[..8])
@@ -125,7 +127,7 @@ fn pump(base:u64,peer:[u8]) needs { Io,Homa } fails { std.os.Errno } {
         for i:u64 in 0..pages { check(std.bytes.load_u32_le(args,40+4*i).to_u64()<REGION)? }
         for i:u64 in 0..32 { args[i]=0 }
         little(mut args,36,4,0)
-        if !match_peer { continue }
+        if n<0 || !match_peer { continue }
         check(pages==1 && page_ok(off,n.to_u64()))?
         if id&1==0 {
             check(id!=0 && id==pending && cookie==seq && n==8)?

@@ -7,51 +7,9 @@ const START:u8=1
 const CLOCK:u8=2
 const RESET:u8=3
 extern service Device {
-    fn control(op:i32,...a:u64,b:u64,c:u64,d:u64)->i32 fails { std.os.Errno } = "prctl"
-    fn address(@ptr b:[u8],first:i32,n:u64)->u64 = "memchr"
     fn real()->u32 = "getuid"
     fn close_range(first:u32,last:u32,flags:u32)->i32 fails { std.os.Errno } = "close_range"
     fn uid()->u32 = "geteuid"
-}
-// Linux LP64 sock_filter and sock_fprog. Reject other syscall ABIs,
-// then remove both launch operations after the trusted loader finishes.
-fn exec_filter(mut ins:[u8]) {
-    // LD arch, JEQ arch else deny, LD number, deny non-native range, JEQ execve
-    // or execveat to deny, RET allow, RET EPERM. The kernel copies the
-    // instructions synchronously while both local buffers remain live.
-    let ops=[0x20u64,0x05000015u64,0x20u64,0x030035u64,0x020015u64,0x010015u64,6u64,6u64]
-    let args=[4u64,AUDIT,0u64,0x40000000u64,EXEC,EXEC_AT,0x7fff0000u64,0x00050001u64]
-    for i:u64 in 0..8 { for j:u64 in 0..4 {
-        ins[8*i+j]=((ops[i]>>(8*j))&255).to_u8()
-        ins[8*i+4+j]=((args[i]>>(8*j))&255).to_u8()
-    } }
-}
-// Interpret only the four operations emitted above. An unknown encoding,
-// an invalid load or a jump out of the program must fail verification.
-fn filter_result(ins:[u8],arch:u64,nr:u64)->u64 {
-    let pc=0u64;let value=0u64
-    while pc<8 {
-        let at=pc*8
-        if ins[at+1]!=0 { return 0 }
-        let op=ins[at]
-        let k=0u64
-        for j:u64 in 0..4 { k=k|(ins[at+4+j].to_u64()<<(8*j)) }
-        pc+=1
-        if op==32 {
-            if k==4 { value=arch } else if k==0 { value=nr } else { return 0 }
-        } else if op==21 || op==53 {
-            let jump=if op==21 { value==k } else { value>=k }
-            pc+=ins[at+(if jump { 2u64 } else { 3u64 })].to_u64()
-        } else if op==6 { return k } else { return 0 }
-    }
-    0
-}
-fn no_exec() needs { Device } fails { std.os.Errno } {
-    let ins=[0u8;64];exec_filter(mut ins)
-    let prog=[0u8;16];prog[0]=8
-    let code=Device.address(ins,32,1)
-    for j:u64 in 0..8 { prog[8+j]=((code>>(8*j))&255).to_u8() }
-    let _=Device.control(22,2,Device.address(prog,8,1),0,0)?
 }
 struct Sink { audio:Handle=Handle {},silent:bool,local:bool,route:u8=4 }
 fn sink_name(out:Sink)->[u8] {
@@ -60,11 +18,9 @@ fn sink_name(out:Sink)->[u8] {
 fn latency(out:Sink)->u32 { if out.local { 60000 } else { 350000 } }
 fn bad()->std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
 fn pcm_size(n:u64)->bool { n>=960 && n<=LIMIT && n%4==0 }
-fn session(silent:bool,local:bool) needs { Pcm,Packet,Device,std.os.Libc } fails { std.os.Errno } {
-    let _=Device.control(38,1,0,0,0)?
-    let _=Device.control(4,0,0,0,0)?
+fn session(silent:bool,local:bool) needs { Guard,Pcm,Packet,Device,std.os.Libc } fails { std.os.Errno } {
     let _=Device.close_range(4,4294967295,0)?
-    no_exec()?
+    confine()?
     channel(3)?
     let out=Sink { silent,local }
     defer finish_audio(out)
@@ -103,13 +59,6 @@ fn session(silent:bool,local:bool) needs { Pcm,Packet,Device,std.os.Libc } fails
     }
 }
 fn audio_counterexample()->u64 {
-    let ins=[0u8;64];exec_filter(mut ins)
-    if ins[0]!=32 { return 6990 }
-    for nr in [0u64,EXEC-1,EXEC,EXEC+1,EXEC_AT-1,EXEC_AT,EXEC_AT+1,0x3fffffffu64,0x40000000u64,0xffffffffu64] {
-        let deny=nr==EXEC || nr==EXEC_AT || nr>=0x40000000
-        if filter_result(ins,AUDIT,nr)!=(if deny { 0x50001u64 } else { 0x7fff0000u64 }) { return 6991 }
-        if filter_result(ins,AUDIT^1,nr)!=0x50001 { return 6992 }
-    }
     // Include the first oversized whole frame. An unaligned packet
     // would also fail the independent alignment check.
     for n:u64 in 0..19205 {
@@ -130,7 +79,7 @@ pub fn main()->u8 needs { std.sys.Env,std.os.Libc } {
     let silent=std.bytes.eq(mode,b"null")
     let local=std.bytes.eq(mode,b"local")
     if !local && !silent && !std.bytes.eq(mode,b"hdmi") { return 2 }
-    provide { Device,Pcm,Packet } {
+    provide { Guard,Device,Pcm,Packet } {
         if Device.uid()==0 || Device.real()!=Device.uid() { return 1 }
         try { session(silent,local)?;0u8 } catch { _=>1u8 }
     }

@@ -4,13 +4,40 @@ set -euo pipefail
 service_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 source "$service_root/toolchain.sh"
 require_release_bash "$0" "$@"
-APPLET_REV=ea22a83ea53a06ce44c9d2830b0d3b0b236ca1d3
+APPLET_REV=75ae1b420c84dc9e26472056de7d27ccb87648a7
 PCM='"snd_pcm_open","snd_pcm_set_params","snd_pcm_wait","snd_pcm_writei","snd_pcm_state","snd_pcm_start","snd_pcm_prepare","snd_pcm_delay","snd_pcm_drop","snd_pcm_close"'
 network_workers=(rbd-iwarp rbd-rist rbd-quic rbd-homa rbd-time)
 
+stage_policy() {
+    local pkg=$1 name=${2#rbd-} arch=$3 ns=$4 column=3 audit=$((0xc000003e))
+    local groups=base images=false spawn=false handoff=false
+    if [[ $arch == arm64 ]]; then column=4; audit=$((0xc00000b7)); fi
+    case $name in
+        services|seat) groups+=' files child'; images=true; handoff=true
+            if [[ $name == services ]]; then spawn=true; fi ;;
+        audio) groups+=' files'; images=true ;;
+        *) groups+=' net' ;;
+    esac
+    sed "s/^namespace rb$/namespace $ns/" "$service_root/src/policy.blood" >"$pkg/policy.blood"
+    {
+        printf 'namespace %s\nconst AUDIT:u64=%s\n' "$ns" "$audit"
+        printf 'const LOAD_IMAGES:bool=%s\nconst SPAWN:bool=%s\nconst HANDOFF:bool=%s\n' "$images" "$spawn" "$handoff"
+        awk -v column="$column" -v groups=" $groups $name " '
+            /^#/ {next}
+            NF!=4 {exit 1}
+            $1=="abi" {print "const "$2":u64="$column; next}
+            index(groups," "$1" ") && $column!="-" {
+                if ($column !~ /^[0-9]+$/ || seen[$column]++) exit 1
+                numbers=numbers (count++ ? "," : "") $column "u64"
+            }
+            END {if (count<1 || count>243) exit 1; print "const ALLOWED:[u64;"count"]=["numbers"]"}
+        ' "$service_root/src/syscalls.tsv"
+    } >"$pkg/arch.blood"
+}
+
 stage_service() {
     local pkg=$1 name=$2 arch=$3 repo=${4:-$service_root/../rboxb}
-    local ns=rb caps=.Env symbols extra='' module audit exec_nr at_nr archive
+    local ns=rb caps=.Env symbols extra='' module archive
     local src=$service_root/src
     case $arch in
         arm64|aarch64) arch=arm64 ;;
@@ -39,7 +66,7 @@ stage_service() {
                     ;;
             esac
             cp "$src/net/wire.blood" "$src/net/${name#rbd-}.blood" "$pkg/"
-            replace_once "$pkg/wire.blood" 'provide { Io,KeyOS }' "provide { Io,KeyOS$extra }"
+            replace_once "$pkg/wire.blood" 'provide { Guard,Io,KeyOS }' "provide { Guard,Io,KeyOS$extra }"
             ;;
         rbd-services|rbd-seat|rbd-audio)
             case $name in
@@ -51,11 +78,7 @@ stage_service() {
                     symbols='"getuid","geteuid","prctl","close_range","dup3","fexecve","getentropy"' ;;
                 rbd-audio)
                     caps=.Env
-                    symbols=$PCM',"prctl","getuid","geteuid","close_range","memchr"'
-                    if [[ $arch == arm64 ]]; then audit=$((0xc00000b7)); exec_nr=221; at_nr=281
-                    else audit=$((0xc000003e)); exec_nr=59; at_nr=322; fi
-                    printf 'namespace rb\nconst AUDIT:u64=%d\nconst EXEC:u64=%d\nconst EXEC_AT:u64=%d\n' \
-                        "$audit" "$exec_nr" "$at_nr" >"$pkg/arch.blood"
+                    symbols=$PCM',"prctl","getuid","geteuid","close_range"'
                     cp "$src/pcm.blood" "$pkg/"
                     ;;
             esac
@@ -66,6 +89,9 @@ stage_service() {
             cp "$src/$module.blood" "$pkg/main.blood" ;;
         *) fail_build "Unknown worker $name" ;;
     esac
+    stage_policy "$pkg" "$name" "$arch" "$ns"
+    symbols+=',"malloc","free"'
+    if [[ $name != rbd-homa ]]; then symbols+=',"memcpy"'; fi
     printf 'Package { name:"%s",entry:"%s.main",caps:[%s],ffi:Ffi { symbols:[%s] } }\n' \
         "$ns" "$ns" "$caps" "$symbols" >"$pkg/package.blood"
 }

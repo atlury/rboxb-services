@@ -10,7 +10,6 @@ extern service KeyOS {
     fn random(mut bytes:[u8])->i32 fails { std.os.Errno } = "getentropy"
 }
 extern service Io {
-    fn control(op:i32,...a:u64,b:u64,c:u64,d:u64)->i32 fails { std.os.Errno } = "prctl"
     fn real()->u32 = "getuid"
     fn close_range(first:u32,last:u32,flags:u32)->i32 fails { std.os.Errno } = "close_range"
     fn user()->u32 = "geteuid"
@@ -175,12 +174,11 @@ pub fn main()->u8 needs { std.os.Libc,std.sys.Env } {
     if std.bytes.eq(mode,b"--help") { return 0 }
     let client=std.bytes.eq(mode,b"client")
     if !client && !std.bytes.eq(mode,b"server") { return 2 }
-    provide { Io,KeyOS } {
+    provide { Guard,Io,KeyOS } {
         if Io.user()==0 || Io.real()!=Io.user() { return 1 }
         try {
-            let _=Io.control(38,1,0,0,0)? // PR_SET_NO_NEW_PRIVS
-            let _=Io.control(4,0,0,0,0)? // PR_SET_DUMPABLE
             let _=Io.close_range(6,4294967295,0)?
+            confine()?
             socket(LOCAL,1,0)?
             run(client)?
             0u8
