@@ -64,9 +64,28 @@ fn manage() needs { Seat,std.os.Libc } fails { std.os.Errno } {
     if std.sys.stat_mode(st)&61440!=16384 || std.sys.stat_uid(st)!=0 || std.sys.stat_mode(st)&18!=0 { fail invalid() }
     let _=Seat.place(dir.borrow().raw_fd(),9,0)?
 }
-fn launch(managed:bool,op:u8) needs { Guard,Packet,Seat,std.os.Libc,std.mem.Arena } fails { std.os.Errno } {
+fn enabled(key:str)->bool needs { std.sys.Env } {
+    if std.os.env_bytes(key) is .Some(v) { return std.bytes.eq(v.view_of(),b"1") }
+    false
+}
+// Build a contiguous, terminated argv-style vector from fixed strings only.
+fn session_env(values:[u64;5],managed:bool,services:bool,files:bool,report:bool)->[u64;6] {
+    let include=[true,managed,services,services && files,report]
+    let env=[0u64;6];let n=0u64
+    for i:u64 in 0..5 { if include[i] { env[n]=values[i];n+=1 } }
+    env
+}
+fn launch(managed:bool,op:u8) needs { Guard,Packet,Seat,std.os.Libc,std.mem.Arena,std.sys.Env } fails { std.os.Errno } {
     if Seat.effective()==0 || Seat.uid()!=Seat.effective() { fail invalid() }
-    let _=Seat.close_range(if managed { 5u32 } else { 4u32 },4294967295,0)?
+    let first=if managed { 5u32 } else { 4u32 }
+    let report=false
+    if op==0 && std.os.env_bytes("RBD_TIME_REPORT") is .Some(v) {
+        if !std.bytes.eq(v.view_of(),b"8") { fail invalid() }
+        let _=std.os.Libc.fcntl(8,1,0)?
+        let _=Seat.close_range(first,7,0)?
+        first=9;report=true
+    }
+    let _=Seat.close_range(first,4294967295,0)?
     confine()?
     if op!=0 { request(op)?;return }
     let st=std.sys.zero_stat()
@@ -87,7 +106,11 @@ fn launch(managed:bool,op:u8) needs { Guard,Packet,Seat,std.os.Libc,std.mem.Aren
         let mode=std.ffi.CStr.from_bytes(b"--seat")?
         let locale=std.ffi.CStr.from_bytes(b"LC_ALL=C")?
         let marker=std.ffi.CStr.from_bytes(b"RBD_MANAGED_SEAT=1")?
-        let env=[locale.as_ptr(),if managed { marker.as_ptr() } else { 0u64 },0u64]
+        let services=std.ffi.CStr.from_bytes(b"RBD_SERVICES=1")?
+        let files=std.ffi.CStr.from_bytes(b"RBD_FILE_KEYS=1")?
+        let time=std.ffi.CStr.from_bytes(b"RBD_TIME_REPORT=8")?
+        let env=session_env([locale.as_ptr(),marker.as_ptr(),services.as_ptr(),files.as_ptr(),time.as_ptr()],
+            managed,enabled("RBD_SERVICES"),enabled("RBD_FILE_KEYS"),report)
         let _=Seat.launch(3,[app.as_ptr(),mode.as_ptr(),0u64],env)?
     } catch {
         std.Malformed { .. }=>fail invalid(),
@@ -126,4 +149,14 @@ test "one card and sixteen evdev slots" {
     assert seat_counterexample()==0
     assert expected(9)==0 && expected(10)==57856 && expected(27)==0
     for i:i32 in 0..16 { assert expected(11+i)==3392+i.to_u64() }
+}
+test "seat grants are explicit, contiguous and terminated" {
+    let values=[1u64,2u64,3u64,4u64,5u64]
+    let basic=session_env(values,false,false,true,false)
+    assert basic[0]==1 && basic[1]==0
+    let partial=session_env(values,false,true,false,true)
+    assert partial[0]==1 && partial[1]==3 && partial[2]==5 && partial[3]==0
+    let full=session_env(values,true,true,true,true)
+    for i:u64 in 0..5 { assert full[i]==values[i] }
+    assert full[5]==0
 }
