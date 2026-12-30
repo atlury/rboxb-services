@@ -1,4 +1,7 @@
 #define _GNU_SOURCE
+#ifdef NDEBUG
+#error "Worker fixtures require active assertions"
+#endif
 #include <assert.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -10,6 +13,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+_Static_assert(sizeof(struct input_event)==24 && O_NONBLOCK==2048 &&
+               AT_SYMLINK_NOFOLLOW==256, "Linux LP64 seat ABI");
 
 static int fake_stat(int fd,struct stat *s) {
     if (fstat(fd,s)) return -1;

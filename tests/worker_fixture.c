@@ -1,6 +1,9 @@
 // Test-only Linux ABI doubles. The harness runs each worker in a new process.
 // No real ALSA, Homa or wall-clock adjustment calls are issued.
 #define _GNU_SOURCE
+#ifdef NDEBUG
+#error "Worker fixtures require active assertions"
+#endif
 #include <assert.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -37,6 +40,11 @@ _Static_assert(AF_UNIX==1 && AF_INET==2 && AF_INET6==10 && SOCK_STREAM==1 && SOC
                SOCK_SEQPACKET==5 && SOL_SOCKET==1 && SO_TYPE==3 && SO_PROTOCOL==38 && SO_DOMAIN==39 &&
                MSG_TRUNC==32 && MSG_DONTWAIT==64 && MSG_NOSIGNAL==16384, "Linux socket constants");
 _Static_assert(SO_SNDBUF==7 && SIGPIPE==13 && WNOHANG==1 && SHUT_WR==1, "Linux worker shutdown ABI");
+_Static_assert(sizeof(struct seccomp_data)==64 && offsetof(struct seccomp_data,nr)==0 &&
+               offsetof(struct seccomp_data,arch)==4 && offsetof(struct seccomp_data,args)==16,
+               "Linux seccomp data layout");
+_Static_assert(sizeof(struct sockaddr_in6)==28 && offsetof(struct sockaddr_in6,sin6_addr)==8 &&
+               sizeof(struct sockaddr_un)==110, "Linux IPv6 and local socket layouts");
 _Static_assert(sizeof(socklen_t)==4 && sizeof(struct sockaddr_storage)==128 &&
                offsetof(struct sockaddr_un,sun_path)==2 && sizeof(struct sockaddr_in)==16 &&
                offsetof(struct sockaddr_in,sin_addr)==4, "Linux socket layouts");

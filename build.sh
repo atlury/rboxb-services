@@ -75,7 +75,9 @@ prepare_service() {
     stage_service "$@"
     report=$(cd "$pkg" && bounded_child 120 "$compiler" test)
     printf '%s\n' "$report"
-    [[ $report == *'failed=0 skipped=0 refused=0'* ]] || fail_build 'Blood tests incomplete'
+    local summary=${report##*$'\n'}
+    [[ $summary =~ ^ok\ listed=0\ picked=([1-9][0-9]*)\ executed=([1-9][0-9]*)\ passed=([1-9][0-9]*)\ failed=0\ skipped=0\ refused=0$ &&
+       ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" && ${BASH_REMATCH[2]} == "${BASH_REMATCH[3]}" ]] || fail_build 'Blood tests incomplete'
 }
 
 build_worker() (

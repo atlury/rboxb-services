@@ -145,7 +145,7 @@ fn run(client:bool) needs { Io,Clock,KeyOS,std.os.Libc } fails { std.os.Errno } 
     check(n==1952 || apply || monitor)?
     let pin=[0u8;1952]
     for i:u64 in 0..1952 { pin[i]=config[i] }
-    check(!std.crypto.ct_eq(pin[32..],[0u8;1920]))?
+    check(valid_pin(pin))?
     let query=[0u8;40]
     for i:u64 in 0..8 { query[i]=b"RBTIME01"[i] }
     let last=0u64

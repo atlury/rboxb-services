@@ -30,6 +30,9 @@ prepare_endpoint() {
     cp "$service_root/src/net/endpoint.blood" "$pkg/"
     bounded_child 20 git --no-replace-objects -C "$repo" show "$APPLET_REV:linux/deadline_io.blood" |
         sed '/^fn stream_write(/,$d' >"$pkg/deadline.blood"
+    if grep -q 'poll_one(' "$pkg/deadline.blood"; then
+        bounded 20 git --no-replace-objects -C "$repo" show "$APPLET_REV:linux/poll_one.blood" >"$pkg/poll_one.blood"
+    fi
     cat >"$pkg/main.blood" <<'BLOOD'
 namespace rb
 const DIRECT_TCP:bool=true
@@ -133,6 +136,8 @@ check_guard types 'n<=MAX_CID_LEN' 'n<MAX_CID_LEN' 4020
 check_guard wire 'active!=0 && active<end' 'active<end' 30001
 check_guard iwarp '((n+3)/4)*4' '((n+2)/4)*4' 2
 check_guard homa 'n<=PAGE-off%PAGE' 'n<PAGE-off%PAGE' 18
+check_guard time-watch '2*MAX_RTT+1000' 'MAX_RTT' 2042
+check_guard wire-pin 'for b in pin[32..]' 'for b in pin[0..]' 30007
 check_guard time 'if a>0 && b>0 && c>0' 'if a>0 && b>0' 2012
 check_guard quic 'if f.sent[i]==pn' 'if i+1==f.count && f.sent[i]==pn' 2044
 check_guard wire-refusal 'linger && code==UDP_REFUSED' 'code==UDP_REFUSED' 30005

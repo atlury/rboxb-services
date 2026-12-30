@@ -72,7 +72,7 @@ For Pi cross-builds use the [desktop Cortex-A53 build environment](https://githu
 
 ## December 29 Pass 16 service gate
 
-The service build pins rboxb `bf55e523c73aee7328538fcc1d9b7ec1946ad559` and Blood `11902ea066cac203fd4bf16db17514f1760ec324`. All 59 worker mutations failed both checking and compilation with their expected witnesses. The isolated x86-64 integration run passed filesystem repair, archive round trips, signed upgrade and rollback, clock refusal, private channels, and interrupted IPC. Its applet set used the newly published 300-program Linux release and package candidate `c346c1c1274e4bacf0a10c7a6e617d6ed2dc6986c1fc01d923f593203f2c14bd`. The file applet was rebuilt from the same root revision, passed its independent crypto and file checks, and had SHA-256 `f35a8190f4bfddd13cab36c03a7a36061fb6863341dd62aefafbf62973b35591`.
+The service build pinned rboxb `bf55e523c73aee7328538fcc1d9b7ec1946ad559` and Blood `11902ea066cac203fd4bf16db17514f1760ec324`. All 59 worker mutations failed both checking and compilation with their expected witnesses. The isolated x86-64 integration run passed filesystem repair, archive round trips, signed upgrade and rollback, clock refusal, private channels, and interrupted IPC. Its applet set used the newly published 300-program Linux release and package candidate `c346c1c1274e4bacf0a10c7a6e617d6ed2dc6986c1fc01d923f593203f2c14bd`. The file applet was rebuilt from the same root revision, passed its independent crypto and file checks, and had SHA-256 `f35a8190f4bfddd13cab36c03a7a36061fb6863341dd62aefafbf62973b35591`.
 
 ## December 28 qualification
 

@@ -632,7 +632,7 @@ fn run(client:bool) needs { Io,KeyOS,std.os.Libc } fails { std.os.Errno } {
     for i:u64 in 0..32 { seed[i]=keys[i] }
     for i:u64 in 0..1952 { pin[i]=keys[32+i] }
     std.mem.volatile_zero(mut keys)
-    check(!std.crypto.ct_eq(seed,[0u8;32]) && !padding(pin[32..]))?
+    check(!std.crypto.ct_eq(seed,[0u8;32]) && valid_pin(pin))?
     mldsa65_keygen(seed,mut local)
     std.mem.volatile_zero(mut seed)
     check(!std.crypto.ct_eq(pin,local.pk))?
