@@ -10,9 +10,9 @@ case $# in
 esac
 docker run --pull=never --rm --network=none --read-only --cap-drop=ALL --security-opt no-new-privileges \
     --pids-limit 96 --memory 1g --user 65534:65534 --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m,mode=1777 \
-    -e HOME=/tmp -v rbd-linux-blood:/cache:ro -v "$root:/work:ro" "$@" --entrypoint /bin/bash "$image" -ec '
+    -e HOME=/tmp -v "${RBD_BLOOD_CACHE:-rbd-linux-blood}:/cache:ro" -v "$root:/work:ro" "$@" --entrypoint /bin/bash "$image" -ec '
     # build.sh verifies the binary and full standard store before invoking Blood.
-    compiler=/cache/blood-11902ea066cac203fd4bf16db17514f1760ec324
+    compiler=/cache/blood-903c6ac5fe7e87ba199204ebc7547fa9962ae059
     export BLOOD_CACHE_DIR=/tmp/cache BLOOD_JOBS=2 BLOOD_THREADS=2
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
     export PATH="$compiler:$PATH" BLOOD_STD_STORE="$compiler/std-store"

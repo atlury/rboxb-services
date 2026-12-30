@@ -2,6 +2,12 @@
 
 Small, separately installed Linux workers for [rboxb-desktop](https://github.com/atlury/rboxb-desktop). [rboxb](https://github.com/atlury/rboxb) owns the applets, signed transactions, archive formats and cryptographic primitives. No compiler, kernel, system image or third-party daemon is bundled.
 
+## Worker isolation
+
+All eight workers drop new privileges and disable core dumps before handling requests. The [filter](src/policy.blood) checks the target architecture and grants only calls selected from the [Linux syscall table](src/syscalls.tsv). Installation failure stops the worker. The network workers use inherited sockets. The audio worker needs filesystem and device access for ALSA. Neither profile can launch programs. Workers cannot add executable permission with mprotect.
+
+The seat launcher and action broker need broader profiles because the filter survives exec. Their children inherit it. The trusted launcher still chooses the files, devices and executables. Syscall filtering alone cannot confine paths or prove that an external program will finish.
+
 ## Optional network workers
 
 [QUIC, RIST, Homa and software iWARP](NETWORK.md) run in separate unprivileged processes behind the existing encrypted desktop handoff. Build them explicitly with **--network**. No network worker starts with the local desktop. The profiles are experimental.
@@ -29,14 +35,16 @@ On macOS, make sure `sha256sum` and GNU `timeout` or `gtimeout` are on PATH. Com
 
 The [verification record](RESULTS.txt) lists the Linux x86-64 and ARM64 worker hashes and the checks run on each target. It covers the worker and fixture revisions named in that record.
 
-Use the [pinned Blood development source](https://github.com/anomalyco/blood/tree/11902ea066cac203fd4bf16db17514f1760ec324) and the matching Linux linker. The builder checks the compiler digest and a complete list of file digests in its adjacent `std-store`. The 0.0.23 release is used only to bootstrap the development compiler. Run from the repository root.
+Use the [pinned Blood development source](https://github.com/anomalyco/blood/tree/903c6ac5fe7e87ba199204ebc7547fa9962ae059) and the matching Linux linker. The builder checks the compiler digest and a complete list of file digests in its adjacent `std-store`. The 0.0.28 release is used only to bootstrap the development compiler. Run from the repository root.
 
     bash build.sh bin
     bash verify.sh
 
 The [test runners](tests/COVERAGE.md) use Bash for setup and a separate [Blood driver](tests/driver/) for sockets, binary fixtures and UI messages. On Linux x86-64 they build the driver in a private temporary directory. For repeated runs, build it once with `bash tests/build_driver.sh /absolute/path/to/test-driver` and export `RBD_TEST_DRIVER=/absolute/path/to/test-driver`. On a host without Blood, copy the matching driver from the builder and set the same variable. For ARM64, supply the desktop cross-linker environment and pass `aarch64-unknown-linux-gnu` as the builder's second argument. Keep the driver and fixtures out of the installation.
 
-The offline test uses a locally installed Linux builder image and the read-only `rbd-linux-blood` volume. It expects the development toolchain in `blood-11902ea066cac203fd4bf16db17514f1760ec324` on that volume. Run **bash verify.sh /absolute/path/to/tools** to add archive, loopback and signed transaction checks. Use a directory shared with the Docker VM. Its unprivileged test user needs read access to disposable copies of zpk, tar, zip, unzip, rb-seal and ntpdig. The smoke tests also check the actual worker process controls, invalid descriptors, truncation and interrupted IPC. No host devices or live user files are needed. For the ARM64 cross-build and local session installation see [the desktop guide](https://github.com/atlury/rboxb-desktop/blob/main/platform/SERVICES.md).
+The offline test uses a locally installed Linux builder image and the read-only `rbd-linux-blood` volume. Set `RBD_BLOOD_CACHE` to a Docker-visible absolute host directory to use a read-only bind mount instead. It expects the development toolchain in `blood-903c6ac5fe7e87ba199204ebc7547fa9962ae059` at the cache root. Run **bash verify.sh /absolute/path/to/tools** to add archive, loopback and signed transaction checks. Use a directory shared with the Docker VM. Its unprivileged test user needs read access to disposable copies of zpk, tar, zip, unzip, rb-seal and ntpdig. The smoke tests also check the actual worker process controls, invalid descriptors, truncation and interrupted IPC. No host devices or live user files are needed. For the ARM64 cross-build and local session installation see [the desktop guide](https://github.com/atlury/rboxb-desktop/blob/main/platform/SERVICES.md).
+
+The Linux archive tools use the kernel’s `openat2` system call to reject symlinks in path components. The child policy allows it. These operations require Linux 5.6 or newer with the call enabled.
 
 The archive worker also accepts **sealpack** and **openpack** with the private file grant. They use rb-seal's stream format for Outbox.tar → Outbox.rbs and Inbox.rbs → Inbox.tar. Each step creates a new output and preserves its inputs, including plaintext archives. Review the [signed time worker](NETWORK.md#signed-time-reference) separately from local NTP observations.
 
@@ -47,9 +55,9 @@ The Linux x86-64 compiler is cross-built with the macOS arm64 development compil
     set -euo pipefail
     umask 077
     export CLI RBOX_GUEST BLOOD_JOBS=6 SOURCE_DATE_EPOCH=0
-    revision=11902ea066cac203fd4bf16db17514f1760ec324
+    revision=903c6ac5fe7e87ba199204ebc7547fa9962ae059
     source="$HOME/Library/Caches/rboxb/source-$revision.tgz"
-    echo "19dfd93cc3844e1ccee316def349aa5cf3523febc07ec10067c34ac0de829ab8  $source" | shasum -a 256 -c -
+    echo "d0d6caa1629dea65960e733226c4e84d4cbf058e02590c10c34f4eb743fa2056  $source" | shasum -a 256 -c -
     mkdir src
     tar -xzf "$source" --strip-components=1 -C src
     bash src/tools/stage-bootstrap-ws.sh "$PWD/ws" "$PWD/src"
@@ -61,11 +69,11 @@ The Linux x86-64 compiler is cross-built with the macOS arm64 development compil
 In a fresh x86-64 container with the Clang image pinned in [verify.sh](verify.sh), provide 4 GiB of writable scratch at `/tmp`. Copy the same verified archive to `/tmp/source.tgz` and the executable to `/tmp/dev/blood`. As an unprivileged user, stage a fresh workspace and seal the standard store using the new compiler.
 
     set -eu
-    export HOME=/tmp BLOOD_CACHE_DIR=/tmp/cache SOURCE_DATE_EPOCH=0
+    export HOME=/tmp BLOOD_CACHE_DIR=/tmp/cache SOURCE_DATE_EPOCH=0 BLOOD_JOBS=4 LC_ALL=C
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
     cd /tmp
-    echo "19dfd93cc3844e1ccee316def349aa5cf3523febc07ec10067c34ac0de829ab8  source.tgz" | sha256sum -c -
-    echo "82bddabc4ae14bd372d4e0c111a84a18c7e43e1549831fa53937b189abdd6b93  dev/blood" | sha256sum -c -
+    echo "d0d6caa1629dea65960e733226c4e84d4cbf058e02590c10c34f4eb743fa2056  source.tgz" | sha256sum -c -
+    echo "68172f00c27bc1dcdd6ad660219e6f92a481f7146df242a2f69ae32e942fc8ec  dev/blood" | sha256sum -c -
     mkdir src
     tar -xzf source.tgz --strip-components=1 -C src
     bash src/tools/stage-bootstrap-ws.sh /tmp/ws /tmp/src
@@ -73,10 +81,10 @@ In a fresh x86-64 container with the Clang image pinned in [verify.sh](verify.sh
     BLOOD_STD_STORE=0 /tmp/dev/blood build --std-store /tmp/dev/std-store
     cd /tmp/dev
     find std-store -type f -exec sha256sum {} + | LC_ALL=C sort > SHA256SUMS
-    echo "67e765b40a4aa26ce6af320f4503b788142ac7904446ce9e9d85066378fba88c  SHA256SUMS" | sha256sum -c -
+    echo "db689316f96b9b8d708e85a65089c2e8147db29a5376fb423749e69c177be395  SHA256SUMS" | sha256sum -c -
     cp /tmp/src/LICENSE /tmp/src/THIRD-PARTY-NOTICES.md /tmp/src/UNICODE-LICENSE.txt .
 
-Install the contents of `/tmp/dev` in a new versioned directory on the volume. The builder checks the binary and the full store against [the pinned digests](toolchain.sh). Keep the volume read-only during verification.
+Install the contents of `/tmp/dev` in a new versioned directory at the cache root. The builder checks the binary and the full store against [the pinned digests](toolchain.sh). Keep the volume read-only during verification.
 
 ## Physical seats
 
@@ -90,7 +98,7 @@ The integration fixture exercises the real input thread and controller with simu
 
 ## Dedicated PCM output
 
-The Linux audio worker filters execution after startup and denies syscall numbers outside the native range on both supported architectures. The direct presenter owns its reset helper. The ARM64 rbd-audio worker accepts **hdmi**, **null** or **local**. Use null for silent testing. In local mode send a single route byte before any PCM. Codes 4, 5 and 6 choose HDMI, headphones and the ALSA default. The worker reports 0xffffffff if the selected device cannot open. Reset closes the device and permits a new selection even before the first PCM packet. Launch it as an ordinary local user with a clean ALSA configuration. Connect fd 3 to the isolated presenter's fd 4 through a private Unix SOCK_SEQPACKET pair. In local mode the route byte opens the sink. Other modes open it on the first PCM packet. An open sink has a five-second receive deadline. One packet contains 240 through 4,800 frames of 48 kHz stereo S16LE, or a single command byte. 1 starts a queued stream, 2 reports progress and 3 drops queued samples and resets the device. Replies are four little-endian bytes, zero for acknowledgements or the played frame count for progress. Close the socket to retire the worker. Use a supervisor to bound worker lifetime. Hardware delay is an estimate of playback progress. Each write has a 250 ms budget and permits up to four preparations after an underrun or suspension. A reset of the device can discard buffered audio. The worker continues with the first unaccepted frame and restarts playback if needed.
+The direct presenter owns its reset helper. The ARM64 rbd-audio worker accepts **hdmi**, **null** or **local**. Use null for silent testing. In local mode send a single route byte before any PCM. Codes 4, 5 and 6 choose HDMI, headphones and the ALSA default. The worker reports 0xffffffff if the selected device cannot open. Reset closes the device and permits a new selection even before the first PCM packet. Launch it as an ordinary local user with a clean ALSA configuration. Connect fd 3 to the isolated presenter's fd 4 through a private Unix SOCK_SEQPACKET pair. In local mode the route byte opens the sink. Other modes open it on the first PCM packet. An open sink has a five-second receive deadline. One packet contains 240 through 4,800 frames of 48 kHz stereo S16LE, or a single command byte. 1 starts a queued stream, 2 reports progress and 3 drops queued samples and resets the device. Replies are four little-endian bytes, zero for acknowledgements or the played frame count for progress. Close the socket to retire the worker. Use a supervisor to bound worker lifetime. Hardware delay is an estimate of playback progress. Each write has a 250 ms budget and permits up to four preparations after an underrun or suspension. A reset of the device can discard buffered audio. The worker continues with the first unaccepted frame and restarts playback if needed.
 
 The desktop's pinned ARM64 builder builds these workers alongside rbd-services. Run **bash tests/seat_audio.sh /path/to/install** with the ALSA null plugin to exercise device-free audio, invalid sequences and missing seat authority. The x86 build script builds the action worker and seat launcher only.
 
